@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 - 2026-11-30
+
+- The floating icon now appears after a successful start. The main window is hidden on the next turn, after SwiftUI has applied the success state, and it is hidden again if that update shows it. A saved position off the visible screens is discarded. The footer reads version, then author, then email.
+
 ## 1.2.0 - 2026-11-30
 
 - After a successful one-click start, the window collapses to a draggable floating icon. Hover shows 一键启动 and 一键关闭. Shutdown and a new start return to the full window; a failed start stays there. Double-click or the Dock icon also restores the full window. The icon is plain AppKit, so it builds with Command Line Tools only.

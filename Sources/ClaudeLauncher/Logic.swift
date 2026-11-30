@@ -5,8 +5,8 @@ import Foundation
 // Self-tests cover the parsers so the VPN decisions can be checked without a Mac.
 
 enum LauncherVersion {
-    static let marketing = "1.2.0"
-    static let userAgent = "ClaudeLauncher/1.2.0"
+    static let marketing = "1.2.1"
+    static let userAgent = "ClaudeLauncher/1.2.1"
 }
 
 // MARK: - Trace and supported regions
@@ -581,6 +581,24 @@ enum MiniFrame {
     /// Buttons sit on the left when there is no room to the right of the icon.
     static func buttonsLead(iconX: CGFloat, iconWidth: CGFloat, extraWidth: CGFloat, screen: CGRect) -> Bool {
         iconX + iconWidth + extraWidth > screen.maxX - 8
+    }
+
+    /// Prefer a saved origin only when its center is on a visible screen. Otherwise use the right edge of `preferred`.
+    static func resolvedOrigin(saved: CGPoint?, width: CGFloat, height: CGFloat, preferred: CGRect, screens: [CGRect]) -> CGPoint {
+        let home = preferred.isEmpty ? (screens.first ?? CGRect(x: 0, y: 0, width: 1280, height: 800)) : preferred
+        let fallback = clampedOrigin(
+            x: home.maxX - width - 28,
+            y: home.midY - height / 2,
+            width: width,
+            height: height,
+            screen: home
+        )
+        guard let saved else { return fallback }
+        let center = CGPoint(x: saved.x + width / 2, y: saved.y + height / 2)
+        let visible = screens.contains { $0.contains(center) }
+        guard visible else { return fallback }
+        let containing = screens.first { $0.contains(center) } ?? home
+        return clampedOrigin(x: saved.x, y: saved.y, width: width, height: height, screen: containing)
     }
 }
 
@@ -1269,6 +1287,12 @@ func runSelfTests() -> Int32 {
     expect(parked.x == 1440 - 64 && parked.y == 0, "mini icon stays on screen")
     expect(MiniFrame.buttonsLead(iconX: 1400, iconWidth: 64, extraWidth: 160, screen: screen), "buttons flip left near the right edge")
     expect(!MiniFrame.buttonsLead(iconX: 40, iconWidth: 64, extraWidth: 160, screen: screen), "buttons stay right when there is room")
+    let fresh = MiniFrame.resolvedOrigin(saved: nil, width: 64, height: 64, preferred: screen, screens: [screen])
+    expect(fresh.x == 1440 - 64 - 28 && fresh.y == (900 - 64) / 2, "first mini position is on the main screen")
+    let kept = MiniFrame.resolvedOrigin(saved: CGPoint(x: 100, y: 100), width: 64, height: 64, preferred: screen, screens: [screen])
+    expect(kept.x == 100 && kept.y == 100, "on-screen mini position is kept")
+    let reset = MiniFrame.resolvedOrigin(saved: CGPoint(x: -5000, y: 40), width: 64, height: 64, preferred: screen, screens: [screen])
+    expect(reset.x == fresh.x && reset.y == fresh.y, "off-screen mini position is reset")
     let encoded = String(data: (try? JSONEncoder().encode(serviceTun)) ?? Data(), encoding: .utf8) ?? ""
     let decoded = try? JSONDecoder().decode(ClashRestorePlan.self, from: Data(encoded.utf8))
     expect(decoded == serviceTun, "clash restore plan round trip")

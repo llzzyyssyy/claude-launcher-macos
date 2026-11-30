@@ -1162,10 +1162,24 @@ final class WorkflowModel: ObservableObject {
         collapseOnLaunchSuccess = false
         LauncherLog.write("finish \(value) mini=\(collapse)")
         DispatchQueue.main.async { [weak self] in
-            self?.summary = value
-            self?.isRunning = false
-            self?.isShuttingDown = false
-            if collapse { self?.requestCollapse?() }
+            guard let self else {
+                LauncherLog.write("mini: finish block dropped, model gone")
+                return
+            }
+            self.summary = value
+            self.isRunning = false
+            self.isShuttingDown = false
+            guard collapse else { return }
+            LauncherLog.write("mini: finish scheduled collapse hasCallback=\(self.requestCollapse != nil)")
+            // Let the SwiftUI update land first. Updating the hosting view in the
+            // same turn as orderOut puts the main window back on screen.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.requestCollapse?()
+                if self.requestCollapse == nil {
+                    LauncherLog.write("mini: collapse callback missing")
+                }
+            }
         }
     }
 
@@ -1584,9 +1598,9 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 VStack(alignment: .trailing, spacing: 1) {
+                    Text("版本 \(appVersion)")
                     Text("作者：RoyLau")
                     Text("llzzyyssyy@gmail.com")
-                    Text("版本 \(appVersion)")
                 }
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
@@ -1760,10 +1774,30 @@ private final class MiniFloatController {
 
     func show() {
         let panel = ensurePanel()
-        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        iconOrigin = savedOrigin() ?? defaultOrigin(on: screen)
+        let screens = NSScreen.screens.map(\.visibleFrame)
+        let preferred = NSScreen.main?.visibleFrame ?? screens.first ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let saved = savedOrigin()
+        iconOrigin = MiniFrame.resolvedOrigin(
+            saved: saved.map { CGPoint(x: $0.x, y: $0.y) },
+            width: collapsed.width,
+            height: collapsed.height,
+            preferred: preferred,
+            screens: screens.isEmpty ? [preferred] : screens
+        )
+        if let saved, iconOrigin.x != saved.x || iconOrigin.y != saved.y {
+            LauncherLog.write("mini: saved position off-screen (\(saved.x),\(saved.y)), reset")
+            saveOrigin()
+        } else if saved == nil {
+            LauncherLog.write("mini: no saved position, using main screen")
+        }
         setHover(false)
+        panel.alphaValue = 1
         panel.orderFrontRegardless()
+        LauncherLog.write("mini: panel ordered front frame=\(Self.rectText(panel.frame)) visible=\(panel.isVisible) onScreen=\(panel.screen != nil) level=\(panel.level.rawValue)")
+    }
+
+    private static func rectText(_ rect: NSRect) -> String {
+        "\(Int(rect.origin.x)),\(Int(rect.origin.y)) \(Int(rect.width))x\(Int(rect.height))"
     }
 
     func hide() {
@@ -1771,7 +1805,11 @@ private final class MiniFloatController {
     }
 
     private func ensurePanel() -> NSPanel {
-        if let panel { return panel }
+        if let panel {
+            LauncherLog.write("mini: reusing panel")
+            return panel
+        }
+        LauncherLog.write("mini: creating panel")
         let panel = NSPanel(
             contentRect: NSRect(origin: .zero, size: collapsed),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -1786,6 +1824,7 @@ private final class MiniFloatController {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.isMovable = false
+        panel.isReleasedWhenClosed = false
         let root = MiniFloatRootView(model: model)
         root.onExpand = { [weak self] in self?.model.showFullWindow() }
         root.onHoverChanged = { [weak self] hovering in self?.setHover(hovering) }
@@ -1843,16 +1882,6 @@ private final class MiniFloatController {
         root?.needsLayout = true
     }
 
-    private func defaultOrigin(on screen: NSRect) -> NSPoint {
-        MiniFrame.clampedOrigin(
-            x: screen.maxX - collapsed.width - 28,
-            y: screen.midY - collapsed.height / 2,
-            width: collapsed.width,
-            height: collapsed.height,
-            screen: screen
-        )
-    }
-
     private func savedOrigin() -> NSPoint? {
         let defaults = UserDefaults.standard
         guard defaults.object(forKey: "claudeLauncher.miniX") != nil else { return nil }
@@ -1871,12 +1900,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private let model = WorkflowModel()
     private var mini: MiniFloatController?
+    private var miniActive = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         mini = MiniFloatController(model: model)
         model.requestExpand = { [weak self] in self?.showFullWindow() }
         model.requestCollapse = { [weak self] in self?.showMiniIcon() }
+        LauncherLog.write("mini: callbacks installed")
         buildMenu()
         buildWindow()
         window.center()
@@ -1885,6 +1916,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showFullWindow() {
+        miniActive = false
+        LauncherLog.write("mini: expanding to full window")
         mini?.hide()
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
@@ -1892,8 +1925,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showMiniIcon() {
+        miniActive = true
+        LauncherLog.write("mini: hiding main window visible=\(window.isVisible)")
         window.orderOut(nil)
+        LauncherLog.write("mini: main window hidden visible=\(window.isVisible)")
         mini?.show()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.miniActive else { return }
+            if self.window.isVisible {
+                LauncherLog.write("mini: main window shown again after collapse, hiding")
+                self.window.orderOut(nil)
+            }
+        }
     }
 
     private func buildMenu() {
@@ -1946,6 +1989,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if fitted.width > 200 && fitted.height > 200 {
             window.setContentSize(fitted)
         }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        guard miniActive, (notification.object as? NSWindow) === window else { return }
+        LauncherLog.write("mini: main window became key, hiding")
+        window.orderOut(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
