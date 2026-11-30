@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 - 2026-11-30
+
+- After a successful one-click start, the window collapses to a draggable floating icon. Hover shows 一键启动 and 一键关闭. Shutdown and a new start return to the full window; a failed start stays there. Double-click or the Dock icon also restores the full window.
+- Renamed the visible app to Claude 启动助手. The bundle id is unchanged.
+- Show the author and email beside the version.
+
 ## 1.1.8 - 2026-11-30
 
 - Fixed a false failure after Clash had already come back. One-click start was also saving Clash Verge’s WebKit and AppKit helper processes; `open` on those .xpc bundles exits 1, so restore was marked failed even though Clash Verge.app reopened and TUN was on. Only real .app bundles are saved or reopened, old session files are cleaned on load, and success is the Clash app actually running (and the 198.18 interface when TUN was on). The wait is at most 15 seconds.

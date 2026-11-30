@@ -643,11 +643,17 @@ final class WorkflowModel: ObservableObject {
     @Published var isShuttingDown = false
     @Published var summary = "点击上方按钮，按顺序准备并启动"
     @Published var ipDisplay = "尚未检测"
+    @Published var miniButtonsLead = false
 
     private let tailscaleName = "Tailscale"
+    var requestExpand: (() -> Void)?
+    var requestCollapse: (() -> Void)?
+    private var collapseOnLaunchSuccess = false
 
     func runAll() {
         guard !isRunning else { return }
+        requestExpand?()
+        collapseOnLaunchSuccess = true
         reset()
         isRunning = true
         summary = "正在执行准备流程…"
@@ -659,6 +665,8 @@ final class WorkflowModel: ObservableObject {
 
     func launchManually() {
         guard !isRunning else { return }
+        requestExpand?()
+        collapseOnLaunchSuccess = false
         reset()
         steps[0].detail = "手动启动：跳过此步骤"
         steps[1].detail = "手动启动：跳过此步骤"
@@ -676,6 +684,8 @@ final class WorkflowModel: ObservableObject {
 
     func shutDown() {
         guard !isRunning else { return }
+        requestExpand?()
+        collapseOnLaunchSuccess = false
         steps = Self.makeShutdownSteps()
         ipDisplay = "本次关闭不检测出口"
         isRunning = true
@@ -685,6 +695,10 @@ final class WorkflowModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             self?.performShutdown()
         }
+    }
+
+    func showFullWindow() {
+        requestExpand?()
     }
 
     private static func makeSteps() -> [WorkflowStep] {
@@ -1069,9 +1083,9 @@ final class WorkflowModel: ObservableObject {
                 case .success(let appPath):
                     setStep(4, state: .success, detail: "已启动：\(appPath)")
                     if warnings.isEmpty {
-                        finish("出口位于支持地区，Claude App 已启动")
+                        finish("出口位于支持地区，Claude App 已启动", collapseIfLaunch: true)
                     } else {
-                        finish("出口位于支持地区，Claude App 已启动。另有 \(warnings.count) 条环境提示")
+                        finish("出口位于支持地区，Claude App 已启动。另有 \(warnings.count) 条环境提示", collapseIfLaunch: true)
                     }
                 case .failure(let error):
                     setStep(4, state: .failure, detail: error.localizedDescription)
@@ -1144,12 +1158,15 @@ final class WorkflowModel: ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.summary = value }
     }
 
-    private func finish(_ value: String) {
-        LauncherLog.write("finish \(value)")
+    private func finish(_ value: String, collapseIfLaunch: Bool = false) {
+        let collapse = collapseOnLaunchSuccess && collapseIfLaunch
+        collapseOnLaunchSuccess = false
+        LauncherLog.write("finish \(value) mini=\(collapse)")
         DispatchQueue.main.async { [weak self] in
             self?.summary = value
             self?.isRunning = false
             self?.isShuttingDown = false
+            if collapse { self?.requestCollapse?() }
         }
     }
 
@@ -1361,15 +1378,16 @@ private struct RectButtonStyle: ButtonStyle {
     }
 
     var role: Role
+    var compact = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: compact ? 12 : 13, weight: .semibold))
             .foregroundStyle(foreground)
             .frame(maxWidth: .infinity)
-            .frame(height: 34)
+            .frame(height: compact ? 28 : 34)
             .background(shape.fill(fill(pressed: configuration.isPressed)))
             .overlay(shape.strokeBorder(border, lineWidth: role == .shutdown ? 1 : 0))
             .opacity(isEnabled ? 1 : 0.42)
@@ -1475,7 +1493,7 @@ struct ContentView: View {
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(.white, .cyan)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Claude 启动器")
+                    Text("Claude 启动助手")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                     Text("VPN → 支持地区 → 自动启动")
                         .font(.system(size: 10.5, weight: .medium))
@@ -1565,13 +1583,16 @@ struct ContentView: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 6)
 
-                Text("版本 \(appVersion)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.top, 2)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("作者：RoyLau")
+                    Text("llzzyyssyy@gmail.com")
+                    Text("版本 \(appVersion)")
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.top, 4)
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
@@ -1586,14 +1607,208 @@ struct ContentView: View {
     }
 }
 
+// MARK: - Floating mini icon
+
+private struct MiniFloatView: View {
+    @ObservedObject var model: WorkflowModel
+    var onExpand: () -> Void
+    var onHover: (Bool) -> Void
+    var onDragBegan: () -> NSPoint
+    var onDrag: (CGSize, NSPoint) -> Void
+    var onDragEnded: () -> Void
+    @State private var hovering = false
+    @State private var dragOrigin: NSPoint?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if model.miniButtonsLead && hovering { miniButtons }
+            icon
+            if !model.miniButtonsLead && hovering { miniButtons }
+        }
+        .padding(6)
+        .onHover { value in
+            hovering = value
+            onHover(value)
+        }
+    }
+
+    private var icon: some View {
+        Image(nsImage: NSApp.applicationIconImage)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: 52, height: 52)
+            .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { onExpand() }
+            .gesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { value in
+                        if dragOrigin == nil { dragOrigin = onDragBegan() }
+                        if let dragOrigin { onDrag(value.translation, dragOrigin) }
+                    }
+                    .onEnded { _ in
+                        dragOrigin = nil
+                        onDragEnded()
+                    }
+            )
+            .help("双击回到完整窗口")
+    }
+
+    private var miniButtons: some View {
+        VStack(spacing: 6) {
+            Button(action: model.runAll) {
+                HStack(spacing: 4) {
+                    Image(systemName: "play.fill")
+                    Text("一键启动").lineLimit(1)
+                }
+            }
+            .buttonStyle(RectButtonStyle(role: .launch, compact: true))
+            .disabled(model.isRunning)
+
+            Button(action: model.shutDown) {
+                HStack(spacing: 4) {
+                    Image(systemName: "stop.fill")
+                    Text("一键关闭").lineLimit(1)
+                }
+            }
+            .buttonStyle(RectButtonStyle(role: .shutdown, compact: true))
+            .disabled(model.isRunning)
+            .help("退出 Claude 和 Tailscale。如果一键启动关掉过 Clash，会在 Tailscale 确认断开后把它恢复到原来的状态")
+        }
+        .frame(width: 132)
+    }
+}
+
+private final class MiniFloatController {
+    private let model: WorkflowModel
+    private var panel: NSPanel?
+    private let collapsed = NSSize(width: 64, height: 64)
+    private let expanded = NSSize(width: 220, height: 80)
+    private var dragging = false
+    private var iconOrigin = NSPoint.zero
+
+    init(model: WorkflowModel) {
+        self.model = model
+    }
+
+    func show() {
+        let panel = ensurePanel()
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        iconOrigin = savedOrigin() ?? defaultOrigin(on: screen)
+        model.miniButtonsLead = MiniFrame.buttonsLead(iconX: iconOrigin.x, iconWidth: collapsed.width, extraWidth: expanded.width - collapsed.width, screen: screen)
+        applyFrame(expanded: false, screen: screen)
+        panel.orderFrontRegardless()
+    }
+
+    func hide() {
+        panel?.orderOut(nil)
+    }
+
+    private func ensurePanel() -> NSPanel {
+        if let panel { return panel }
+        let panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: collapsed),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.isMovable = false
+        let hosting = NSHostingController(rootView: MiniFloatView(
+            model: model,
+            onExpand: { [weak self] in self?.model.showFullWindow() },
+            onHover: { [weak self] hovering in self?.setHover(hovering) },
+            onDragBegan: { [weak self] in
+                self?.dragging = true
+                self?.setHover(false)
+                return self?.iconOrigin ?? .zero
+            },
+            onDrag: { [weak self] translation, start in self?.drag(translation, from: start) },
+            onDragEnded: { [weak self] in
+                self?.dragging = false
+                self?.saveOrigin()
+            }
+        ))
+        panel.contentViewController = hosting
+        self.panel = panel
+        return panel
+    }
+
+    private func setHover(_ hovering: Bool) {
+        guard !dragging || !hovering else { return }
+        let screen = panel?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        model.miniButtonsLead = MiniFrame.buttonsLead(
+            iconX: iconOrigin.x,
+            iconWidth: collapsed.width,
+            extraWidth: expanded.width - collapsed.width,
+            screen: screen
+        )
+        applyFrame(expanded: hovering && !dragging, screen: screen)
+    }
+
+    private func drag(_ translation: CGSize, from start: NSPoint) {
+        let screen = panel?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        iconOrigin = MiniFrame.clampedOrigin(
+            x: start.x + translation.width,
+            y: start.y - translation.height,
+            width: collapsed.width,
+            height: collapsed.height,
+            screen: screen
+        )
+        applyFrame(expanded: false, screen: screen)
+    }
+
+    private func applyFrame(expanded showingButtons: Bool, screen: NSRect) {
+        guard let panel else { return }
+        let size = showingButtons ? expanded : collapsed
+        var origin = iconOrigin
+        if showingButtons && model.miniButtonsLead {
+            origin.x -= expanded.width - collapsed.width
+        }
+        let clamped = MiniFrame.clampedOrigin(x: origin.x, y: origin.y, width: size.width, height: size.height, screen: screen)
+        panel.setFrame(NSRect(origin: clamped, size: size), display: true)
+    }
+
+    private func defaultOrigin(on screen: NSRect) -> NSPoint {
+        MiniFrame.clampedOrigin(
+            x: screen.maxX - collapsed.width - 28,
+            y: screen.midY - collapsed.height / 2,
+            width: collapsed.width,
+            height: collapsed.height,
+            screen: screen
+        )
+    }
+
+    private func savedOrigin() -> NSPoint? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: "claudeLauncher.miniX") != nil else { return nil }
+        return NSPoint(x: defaults.double(forKey: "claudeLauncher.miniX"), y: defaults.double(forKey: "claudeLauncher.miniY"))
+    }
+
+    private func saveOrigin() {
+        UserDefaults.standard.set(iconOrigin.x, forKey: "claudeLauncher.miniX")
+        UserDefaults.standard.set(iconOrigin.y, forKey: "claudeLauncher.miniY")
+    }
+}
+
 // MARK: - App shell
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private let model = WorkflowModel()
+    private var mini: MiniFloatController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        mini = MiniFloatController(model: model)
+        model.requestExpand = { [weak self] in self?.showFullWindow() }
+        model.requestCollapse = { [weak self] in self?.showMiniIcon() }
         buildMenu()
         buildWindow()
         window.center()
@@ -1601,14 +1816,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func showFullWindow() {
+        mini?.hide()
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func showMiniIcon() {
+        window.orderOut(nil)
+        mini?.show()
+    }
+
     private func buildMenu() {
         let mainMenu = NSMenu()
         let appItem = NSMenuItem()
-        let appMenu = NSMenu(title: "Claude 启动器")
-        let aboutItem = appMenu.addItem(withTitle: "关于 Claude 启动器", action: #selector(showAbout), keyEquivalent: "")
+        let appMenu = NSMenu(title: "Claude 启动助手")
+        let aboutItem = appMenu.addItem(withTitle: "关于 Claude 启动助手", action: #selector(showAbout), keyEquivalent: "")
         aboutItem.target = self
         appMenu.addItem(.separator())
-        let quitItem = appMenu.addItem(withTitle: "退出 Claude 启动器", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let quitItem = appMenu.addItem(withTitle: "退出 Claude 启动助手", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.target = NSApp
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
@@ -1640,7 +1867,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             defer: false
         )
         window.contentViewController = hosting
-        window.title = "Claude 启动器"
+        window.title = "Claude 启动助手"
         window.titleVisibility = .hidden
         window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isMovableByWindowBackground = true
@@ -1658,9 +1885,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        showFullWindow()
         return true
     }
 }

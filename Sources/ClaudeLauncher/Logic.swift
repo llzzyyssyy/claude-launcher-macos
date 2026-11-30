@@ -5,8 +5,8 @@ import Foundation
 // Self-tests cover the parsers so the VPN decisions can be checked without a Mac.
 
 enum LauncherVersion {
-    static let marketing = "1.1.8"
-    static let userAgent = "ClaudeLauncher/1.1.8"
+    static let marketing = "1.2.0"
+    static let userAgent = "ClaudeLauncher/1.2.0"
 }
 
 // MARK: - Trace and supported regions
@@ -565,6 +565,22 @@ enum ClashLaunchCheck {
         let savedName = URL(fileURLWithPath: saved).lastPathComponent
         guard !savedName.isEmpty else { return false }
         return running.hasSuffix("/" + savedName) || running.contains("/" + savedName + "/")
+    }
+}
+
+enum MiniFrame {
+    static func clampedOrigin(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat, screen: CGRect) -> CGPoint {
+        let maxX = max(screen.minX, screen.maxX - width)
+        let maxY = max(screen.minY, screen.maxY - height)
+        return CGPoint(
+            x: min(max(x, screen.minX), maxX),
+            y: min(max(y, screen.minY), maxY)
+        )
+    }
+
+    /// Buttons sit on the left when there is no room to the right of the icon.
+    static func buttonsLead(iconX: CGFloat, iconWidth: CGFloat, extraWidth: CGFloat, screen: CGRect) -> Bool {
+        iconX + iconWidth + extraWidth > screen.maxX - 8
     }
 }
 
@@ -1248,6 +1264,11 @@ func runSelfTests() -> Int32 {
     expect(!ClashLaunchCheck.isVisible([
         ClashProcessSnapshot(path: webKitNet.path, bundleIdentifier: webKitNet.bundleIdentifier, name: "Clash Verge Networking")
     ], expected: [verge]), "webkit helper is not the clash app")
+    let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let parked = MiniFrame.clampedOrigin(x: 2000, y: -40, width: 64, height: 64, screen: screen)
+    expect(parked.x == 1440 - 64 && parked.y == 0, "mini icon stays on screen")
+    expect(MiniFrame.buttonsLead(iconX: 1400, iconWidth: 64, extraWidth: 160, screen: screen), "buttons flip left near the right edge")
+    expect(!MiniFrame.buttonsLead(iconX: 40, iconWidth: 64, extraWidth: 160, screen: screen), "buttons stay right when there is room")
     let encoded = String(data: (try? JSONEncoder().encode(serviceTun)) ?? Data(), encoding: .utf8) ?? ""
     let decoded = try? JSONDecoder().decode(ClashRestorePlan.self, from: Data(encoded.utf8))
     expect(decoded == serviceTun, "clash restore plan round trip")

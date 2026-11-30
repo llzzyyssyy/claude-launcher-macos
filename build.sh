@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="${0:A:h}"
 OUTPUT_DIR="${1:-$SCRIPT_DIR/build}"
-APP_NAME="Claude 启动器.app"
+APP_NAME="Claude 启动助手.app"
 APP_DIR="$OUTPUT_DIR/$APP_NAME"
 MODULE_CACHE="$SCRIPT_DIR/.module-cache"
 ICONSET_DIR="$SCRIPT_DIR/build-assets/AppIcon.iconset"

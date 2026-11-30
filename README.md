@@ -1,12 +1,12 @@
-# Claude 启动器 for macOS
+# Claude 启动助手 for macOS
 
 一个使用 Swift、SwiftUI 和 AppKit 编写的轻量 macOS 启动器。它可以按顺序关闭其他 VPN、连接 Tailscale、检测访问 Claude 时的出口地区，并在地区通过后打开 Claude Desktop。
 
 > A small native macOS launcher that prepares the local VPN state, checks the
 > Claude network egress region, and opens Claude Desktop when the check passes.
 
-![Claude 启动器界面](docs/screenshot.png)
-![Claude 启动器界面](docs/screenshot-2.png)
+![Claude 启动助手界面](docs/screenshot.png)
+![Claude 启动助手界面](docs/screenshot-2.png)
 
 ## 功能
 
@@ -17,7 +17,7 @@
 - 直接请求 `https://claude.ai/cdn-cgi/trace`，不打开第三方 IP 检测网页。
 - 地区通过后顺带检查时区、系统 DNS 和 IPv6。只有地区不通过会阻止启动，其余只提示。
 - 把每一步的结果写到 `~/Library/Logs/ClaudeLauncher/launcher.log`，不记录密钥。
-- 使用 macOS 原生窗口、Dock 最小化和可拖动标题栏。
+- 一键启动成功后，主窗口收成一个可拖动的悬浮图标。悬停出现「一键启动」和「一键关闭」。关闭或再次启动会回到完整窗口；启动失败则留在完整窗口。双击图标或点 Dock 图标也能回到完整窗口。
 - 在窗口与标准“关于”面板中显示版本、版权和联系信息。
 - 提供命令行自检和只读出口检查模式。
 
@@ -38,7 +38,7 @@ chmod +x build.sh
 产物位于：
 
 ```text
-build/Claude 启动器.app
+build/Claude 启动助手.app
 ```
 
 构建脚本使用 ad hoc 签名，未进行 Apple Developer ID 签名或公证。首次运行下载的构建产物时，macOS 可能显示安全提示。
@@ -46,11 +46,12 @@ build/Claude 启动器.app
 在自己的 Mac 上安装这次构建：
 
 ```zsh
-# 先退出正在运行的启动器
+# 先退出正在运行的助手，并删掉旧名称的副本
+osascript -e 'quit app "Claude 启动助手"' || true
 osascript -e 'quit app "Claude 启动器"' || true
-rm -rf "/Applications/Claude 启动器.app"
-cp -R "build/Claude 启动器.app" /Applications/
-open -a "Claude 启动器"
+rm -rf "/Applications/Claude 启动器.app" "/Applications/Claude 启动助手.app"
+cp -R "build/Claude 启动助手.app" /Applications/
+open -a "Claude 启动助手"
 ```
 
 仓库的 GitHub Actions 会在 pull request 和合并到 `main` 时执行 `./build.sh` 与自检。它不会另外发布 GitHub Release。本地以 `./build.sh` 的产物为准。
@@ -58,9 +59,9 @@ open -a "Claude 启动器"
 ## 验证
 
 ```zsh
-./build/Claude\ 启动器.app/Contents/MacOS/ClaudeLauncher --self-test
-./build/Claude\ 启动器.app/Contents/MacOS/ClaudeLauncher --check-current-ip
-codesign --verify --deep --strict --verbose=2 ./build/Claude\ 启动器.app
+./build/Claude\ 启动助手.app/Contents/MacOS/ClaudeLauncher --self-test
+./build/Claude\ 启动助手.app/Contents/MacOS/ClaudeLauncher --check-current-ip
+codesign --verify --deep --strict --verbose=2 ./build/Claude\ 启动助手.app
 ```
 
 `--check-current-ip` 只输出检测结果，不关闭 VPN，也不启动 Claude。
