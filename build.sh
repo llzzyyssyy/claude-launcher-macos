@@ -10,6 +10,14 @@ ICONSET_DIR="$SCRIPT_DIR/build-assets/AppIcon.iconset"
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$MODULE_CACHE" "$ICONSET_DIR"
 
+# Command Line Tools do not ship the SwiftUI macro plugin. @State and
+# @Observable fail to compile there; the rest of this app does not use them.
+if grep -nE '@State([^A-Za-z]|$)|@Observable([^A-Za-z]|$)|@StateObject([^A-Za-z]|$)|@Bindable([^A-Za-z]|$)' \
+  "$SCRIPT_DIR"/Sources/ClaudeLauncher/*.swift; then
+  echo "error: SwiftUI macros are unavailable with Command Line Tools only" >&2
+  exit 1
+fi
+
 # Build the macOS multi-resolution icon from the generated 1254 px master.
 sips -z 16 16 "$SCRIPT_DIR/Resources/AppIcon-master.png" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
 sips -z 32 32 "$SCRIPT_DIR/Resources/AppIcon-master.png" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null

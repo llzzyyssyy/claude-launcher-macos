@@ -2,7 +2,7 @@
 
 ## 1.2.0 - 2026-11-30
 
-- After a successful one-click start, the window collapses to a draggable floating icon. Hover shows 一键启动 and 一键关闭. Shutdown and a new start return to the full window; a failed start stays there. Double-click or the Dock icon also restores the full window.
+- After a successful one-click start, the window collapses to a draggable floating icon. Hover shows 一键启动 and 一键关闭. Shutdown and a new start return to the full window; a failed start stays there. Double-click or the Dock icon also restores the full window. The icon is plain AppKit, so it builds with Command Line Tools only.
 - Renamed the visible app to Claude 启动助手. The bundle id is unchanged.
 - Show the author and email beside the version.
 

@@ -643,7 +643,6 @@ final class WorkflowModel: ObservableObject {
     @Published var isShuttingDown = false
     @Published var summary = "点击上方按钮，按顺序准备并启动"
     @Published var ipDisplay = "尚未检测"
-    @Published var miniButtonsLead = false
 
     private let tailscaleName = "Tailscale"
     var requestExpand: (() -> Void)?
@@ -1609,79 +1608,147 @@ struct ContentView: View {
 
 // MARK: - Floating mini icon
 
-private struct MiniFloatView: View {
-    @ObservedObject var model: WorkflowModel
-    var onExpand: () -> Void
-    var onHover: (Bool) -> Void
-    var onDragBegan: () -> NSPoint
-    var onDrag: (CGSize, NSPoint) -> Void
-    var onDragEnded: () -> Void
-    @State private var hovering = false
-    @State private var dragOrigin: NSPoint?
+private final class MiniFloatRootView: NSView {
+    let model: WorkflowModel
+    var onExpand: () -> Void = {}
+    var onHoverChanged: (Bool) -> Void = { _ in }
+    var onDragBegan: () -> NSPoint = { .zero }
+    var onDragMoved: (CGSize, NSPoint) -> Void = { _, _ in }
+    var onDragEnded: () -> Void = {}
+    var buttonsLead = false
+    var showsButtons = false
 
-    var body: some View {
-        HStack(spacing: 8) {
-            if model.miniButtonsLead && hovering { miniButtons }
-            icon
-            if !model.miniButtonsLead && hovering { miniButtons }
+    private let icon = NSImageView()
+    private let launch = NSButton()
+    private let shutdown = NSButton()
+    private var tracking: NSTrackingArea?
+    private var downScreen: NSPoint?
+    private var dragOrigin: NSPoint?
+    private var dragging = false
+
+    init(model: WorkflowModel) {
+        self.model = model
+        super.init(frame: NSRect(x: 0, y: 0, width: 64, height: 64))
+        wantsLayer = true
+        icon.image = NSApp.applicationIconImage
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.toolTip = "双击回到完整窗口"
+        addSubview(icon)
+        configure(launch, title: "一键启动", symbol: "play.fill", launch: true)
+        configure(shutdown, title: "一键关闭", symbol: "stop.fill", launch: false)
+        shutdown.toolTip = "退出 Claude 和 Tailscale。如果一键启动关掉过 Clash，会在 Tailscale 确认断开后把它恢复到原来的状态"
+        launch.target = self
+        launch.action = #selector(launchClicked)
+        shutdown.target = self
+        shutdown.action = #selector(shutdownClicked)
+        addSubview(launch)
+        addSubview(shutdown)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if !dragging { onHoverChanged(true) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if !dragging { onHoverChanged(false) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard icon.frame.contains(point) else { return }
+        downScreen = NSEvent.mouseLocation
+        dragging = false
+        dragOrigin = nil
+        if event.clickCount == 2 { onExpand() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let downScreen else { return }
+        let now = NSEvent.mouseLocation
+        let dx = now.x - downScreen.x
+        let dy = now.y - downScreen.y
+        if !dragging && hypot(dx, dy) < 6 { return }
+        if !dragging {
+            dragging = true
+            onHoverChanged(false)
+            dragOrigin = onDragBegan()
         }
-        .padding(6)
-        .onHover { value in
-            hovering = value
-            onHover(value)
+        if let dragOrigin {
+            onDragMoved(CGSize(width: dx, height: -dy), dragOrigin)
         }
     }
 
-    private var icon: some View {
-        Image(nsImage: NSApp.applicationIconImage)
-            .resizable()
-            .interpolation(.high)
-            .frame(width: 52, height: 52)
-            .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) { onExpand() }
-            .gesture(
-                DragGesture(minimumDistance: 6)
-                    .onChanged { value in
-                        if dragOrigin == nil { dragOrigin = onDragBegan() }
-                        if let dragOrigin { onDrag(value.translation, dragOrigin) }
-                    }
-                    .onEnded { _ in
-                        dragOrigin = nil
-                        onDragEnded()
-                    }
-            )
-            .help("双击回到完整窗口")
+    override func mouseUp(with event: NSEvent) {
+        if dragging { onDragEnded() }
+        dragging = false
+        downScreen = nil
+        dragOrigin = nil
     }
 
-    private var miniButtons: some View {
-        VStack(spacing: 6) {
-            Button(action: model.runAll) {
-                HStack(spacing: 4) {
-                    Image(systemName: "play.fill")
-                    Text("一键启动").lineLimit(1)
-                }
-            }
-            .buttonStyle(RectButtonStyle(role: .launch, compact: true))
-            .disabled(model.isRunning)
+    override func layout() {
+        super.layout()
+        let iconSide: CGFloat = 52
+        let pad: CGFloat = 6
+        launch.isHidden = !showsButtons
+        shutdown.isHidden = !showsButtons
+        let iconX = showsButtons && buttonsLead ? bounds.width - pad - iconSide : pad
+        icon.frame = NSRect(x: iconX, y: (bounds.height - iconSide) / 2, width: iconSide, height: iconSide)
+        let buttonX: CGFloat = buttonsLead ? pad : pad + iconSide + 8
+        let stackHeight: CGFloat = 28 + 6 + 28
+        let stackY = (bounds.height - stackHeight) / 2
+        shutdown.frame = NSRect(x: buttonX, y: stackY, width: 132, height: 28)
+        launch.frame = NSRect(x: buttonX, y: stackY + 34, width: 132, height: 28)
+        launch.isEnabled = !model.isRunning
+        shutdown.isEnabled = !model.isRunning
+    }
 
-            Button(action: model.shutDown) {
-                HStack(spacing: 4) {
-                    Image(systemName: "stop.fill")
-                    Text("一键关闭").lineLimit(1)
-                }
-            }
-            .buttonStyle(RectButtonStyle(role: .shutdown, compact: true))
-            .disabled(model.isRunning)
-            .help("退出 Claude 和 Tailscale。如果一键启动关掉过 Clash，会在 Tailscale 确认断开后把它恢复到原来的状态")
+    @objc private func launchClicked() { model.runAll() }
+    @objc private func shutdownClicked() { model.shutDown() }
+
+    private func configure(_ button: NSButton, title: String, symbol: String, launch: Bool) {
+        button.title = title
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.imagePosition = .imageLeading
+        button.font = .systemFont(ofSize: 12, weight: .semibold)
+        button.isBordered = false
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 7
+        if launch {
+            button.contentTintColor = .white
+            button.layer?.backgroundColor = NSColor(calibratedRed: 0.14, green: 0.46, blue: 0.49, alpha: 1).cgColor
+            button.attributedTitle = colored(title, NSColor.white)
+        } else {
+            let ink = NSColor(calibratedRed: 0.62, green: 0.22, blue: 0.20, alpha: 1)
+            button.contentTintColor = ink
+            button.layer?.backgroundColor = ink.withAlphaComponent(0.08).cgColor
+            button.layer?.borderWidth = 1
+            button.layer?.borderColor = ink.withAlphaComponent(0.38).cgColor
+            button.attributedTitle = colored(title, ink)
         }
-        .frame(width: 132)
+    }
+
+    private func colored(_ title: String, _ color: NSColor) -> NSAttributedString {
+        NSAttributedString(string: title, attributes: [
+            .foregroundColor: color,
+            .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
+        ])
     }
 }
 
 private final class MiniFloatController {
     private let model: WorkflowModel
     private var panel: NSPanel?
+    private var root: MiniFloatRootView?
     private let collapsed = NSSize(width: 64, height: 64)
     private let expanded = NSSize(width: 220, height: 80)
     private var dragging = false
@@ -1695,8 +1762,7 @@ private final class MiniFloatController {
         let panel = ensurePanel()
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         iconOrigin = savedOrigin() ?? defaultOrigin(on: screen)
-        model.miniButtonsLead = MiniFrame.buttonsLead(iconX: iconOrigin.x, iconWidth: collapsed.width, extraWidth: expanded.width - collapsed.width, screen: screen)
-        applyFrame(expanded: false, screen: screen)
+        setHover(false)
         panel.orderFrontRegardless()
     }
 
@@ -1720,22 +1786,21 @@ private final class MiniFloatController {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.isMovable = false
-        let hosting = NSHostingController(rootView: MiniFloatView(
-            model: model,
-            onExpand: { [weak self] in self?.model.showFullWindow() },
-            onHover: { [weak self] hovering in self?.setHover(hovering) },
-            onDragBegan: { [weak self] in
-                self?.dragging = true
-                self?.setHover(false)
-                return self?.iconOrigin ?? .zero
-            },
-            onDrag: { [weak self] translation, start in self?.drag(translation, from: start) },
-            onDragEnded: { [weak self] in
-                self?.dragging = false
-                self?.saveOrigin()
-            }
-        ))
-        panel.contentViewController = hosting
+        let root = MiniFloatRootView(model: model)
+        root.onExpand = { [weak self] in self?.model.showFullWindow() }
+        root.onHoverChanged = { [weak self] hovering in self?.setHover(hovering) }
+        root.onDragBegan = { [weak self] in
+            self?.dragging = true
+            self?.setHover(false)
+            return self?.iconOrigin ?? .zero
+        }
+        root.onDragMoved = { [weak self] translation, start in self?.drag(translation, from: start) }
+        root.onDragEnded = { [weak self] in
+            self?.dragging = false
+            self?.saveOrigin()
+        }
+        panel.contentView = root
+        self.root = root
         self.panel = panel
         return panel
     }
@@ -1743,12 +1808,14 @@ private final class MiniFloatController {
     private func setHover(_ hovering: Bool) {
         guard !dragging || !hovering else { return }
         let screen = panel?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        model.miniButtonsLead = MiniFrame.buttonsLead(
+        root?.buttonsLead = MiniFrame.buttonsLead(
             iconX: iconOrigin.x,
             iconWidth: collapsed.width,
             extraWidth: expanded.width - collapsed.width,
             screen: screen
         )
+        root?.showsButtons = hovering && !dragging
+        root?.needsLayout = true
         applyFrame(expanded: hovering && !dragging, screen: screen)
     }
 
@@ -1768,11 +1835,12 @@ private final class MiniFloatController {
         guard let panel else { return }
         let size = showingButtons ? expanded : collapsed
         var origin = iconOrigin
-        if showingButtons && model.miniButtonsLead {
+        if showingButtons && root?.buttonsLead == true {
             origin.x -= expanded.width - collapsed.width
         }
         let clamped = MiniFrame.clampedOrigin(x: origin.x, y: origin.y, width: size.width, height: size.height, screen: screen)
         panel.setFrame(NSRect(origin: clamped, size: size), display: true)
+        root?.needsLayout = true
     }
 
     private func defaultOrigin(on screen: NSRect) -> NSPoint {
