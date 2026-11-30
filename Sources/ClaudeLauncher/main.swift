@@ -2081,8 +2081,34 @@ private final class MiniFloatController {
 
 // MARK: - App shell
 
+/// `windowShouldMiniaturize` is not an NSWindowDelegate method, so the yellow
+/// button and Cmd+M always reached AppKit. These overrides stop that animation
+/// before it starts when the float switch is on.
+final class LauncherWindow: NSWindow {
+    var onFloatInsteadOfMinimize: (() -> Void)?
+    var blockMiniaturize = false
+
+    override func miniaturize(_ sender: Any?) {
+        if floatInstead() { return }
+        super.miniaturize(sender)
+    }
+
+    override func performMiniaturize(_ sender: Any?) {
+        if floatInstead() { return }
+        super.performMiniaturize(sender)
+    }
+
+    private func floatInstead() -> Bool {
+        if blockMiniaturize { return true }
+        guard FloatPreference.enabled else { return false }
+        LauncherLog.write("mini: minimize showing float")
+        onFloatInsteadOfMinimize?()
+        return true
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    private var window: NSWindow!
+    private var window: LauncherWindow!
     private let model = WorkflowModel()
     private var mini: MiniFloatController?
     private var miniActive = false
@@ -2111,17 +2137,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showMiniIcon() {
         miniActive = true
-        if window.isMiniaturized {
-            LauncherLog.write("mini: deminiaturize then hide")
-            window.deminiaturize(nil)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.miniActive else { return }
-                self.window.orderOut(nil)
-                self.mini?.show()
-                self.hideMainWindowIfShownAgain()
-            }
-            return
-        }
         LauncherLog.write("mini: hiding main window visible=\(window.isVisible)")
         window.orderOut(nil)
         LauncherLog.write("mini: main window hidden visible=\(window.isVisible)")
@@ -2132,10 +2147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func hideMainWindowIfShownAgain() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.miniActive else { return }
-            if self.window.isMiniaturized {
-                self.window.deminiaturize(nil)
-            }
-            if self.window.isVisible || self.window.isMiniaturized {
+            if self.window.isVisible {
                 LauncherLog.write("mini: main window shown again after collapse, hiding")
                 self.window.orderOut(nil)
             }
@@ -2180,12 +2192,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func buildWindow() {
         let hosting = NSHostingController(rootView: ContentView(model: model))
-        window = NSWindow(
+        let window = LauncherWindow(
             contentRect: NSRect(x: 0, y: 0, width: 372, height: 680),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
+        window.onFloatInsteadOfMinimize = { [weak self] in
+            self?.showMiniIcon()
+        }
+        self.window = window
         window.contentViewController = hosting
         window.title = "Claude 启动助手"
         window.titleVisibility = .hidden
@@ -2200,20 +2216,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func windowShouldMiniaturize(_ window: NSWindow) -> Bool {
-        guard window === self.window, FloatPreference.enabled else { return true }
-        LauncherLog.write("mini: minimize showing float")
-        DispatchQueue.main.async { [weak self] in
-            self?.showMiniIcon()
-        }
-        return false
-    }
-
     func windowDidMiniaturize(_ notification: Notification) {
-        guard (notification.object as? NSWindow) === window, FloatPreference.enabled else { return }
+        guard (notification.object as? LauncherWindow) === window, FloatPreference.enabled else { return }
+        guard !window.blockMiniaturize else { return }
+        window.blockMiniaturize = true
         LauncherLog.write("mini: minimize showing float")
+        miniActive = true
+        window.deminiaturize(nil)
         DispatchQueue.main.async { [weak self] in
-            self?.showMiniIcon()
+            guard let self else { return }
+            defer { self.window.blockMiniaturize = false }
+            guard self.miniActive else { return }
+            self.window.orderOut(nil)
+            self.mini?.show()
+            self.hideMainWindowIfShownAgain()
         }
     }
 

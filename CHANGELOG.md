@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.6 - 2026-11-30
+
+- Minimizing with the float switch on no longer bounces through the Dock. The window overrides miniaturize and shows the mascot directly. `windowShouldMiniaturize` was not a delegate method and never ran.
+
 ## 1.2.5 - 2026-11-30
 
 - Minimizing the window while 「启动成功后缩小为悬浮图标」 is on shows the floating mascot and does not leave a miniaturized window in the Dock. With the switch off, minimize stays the normal macOS behavior.
