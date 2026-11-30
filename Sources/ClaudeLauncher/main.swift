@@ -1728,6 +1728,8 @@ private final class MiniFloatRootView: NSView {
         shutdown.toolTip = "退出 Claude 和 Tailscale。如果一键启动关掉过 Clash，会在 Tailscale 确认断开后把它恢复到原来的状态"
         launch.onClick = { [weak self] in self?.model.runAll() }
         shutdown.onClick = { [weak self] in self?.model.shutDown() }
+        launch.onHover = { [weak self] inside in self?.noteButtonHover(inside) }
+        shutdown.onHover = { [weak self] inside in self?.noteButtonHover(inside) }
         addSubview(launch)
         addSubview(shutdown)
     }
@@ -1747,7 +1749,22 @@ private final class MiniFloatRootView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        if !dragging { onHoverChanged(false) }
+        if dragging || pointerStillInside() { return }
+        onHoverChanged(false)
+    }
+
+    private func noteButtonHover(_ inside: Bool) {
+        if dragging { return }
+        if inside || pointerStillInside() {
+            onHoverChanged(true)
+        } else {
+            onHoverChanged(false)
+        }
+    }
+
+    private func pointerStillInside() -> Bool {
+        guard let window else { return false }
+        return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1874,66 +1891,114 @@ private final class MiniFloatRootView: NSView {
 
 private final class IconLabelButton: NSView {
     var onClick: () -> Void = {}
-    var isEnabledButton = true { didSet { needsDisplay = true } }
+    var onHover: (Bool) -> Void = { _ in }
+    var isEnabledButton = true { didSet { refreshAppearance() } }
     private var title = ""
     private var symbol = "play.fill"
-    private var ink = NSColor.white
-    private var fillColor = NSColor.clear
-    private var drawsBorder = false
+    private var launchStyle = true
     private var pressed = false
+    private var hovered = false
+    private var tracking: NSTrackingArea?
 
     func apply(title: String, symbol: String, launchStyle: Bool) {
         self.title = title
         self.symbol = symbol
-        if launchStyle {
-            ink = .white
-            fillColor = NSColor(calibratedRed: 0.14, green: 0.46, blue: 0.49, alpha: 1)
-            drawsBorder = false
-        } else {
-            ink = NSColor(calibratedRed: 0.62, green: 0.22, blue: 0.20, alpha: 1)
-            fillColor = ink.withAlphaComponent(0.08)
-            drawsBorder = true
-        }
-        needsDisplay = true
+        self.launchStyle = launchStyle
+        wantsLayer = true
+        layer?.cornerRadius = 8
+        refreshAppearance()
     }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        refreshAppearance()
+        onHover(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        pressed = false
+        refreshAppearance()
+        onHover(false)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabledButton else { return }
         pressed = true
-        needsDisplay = true
+        refreshAppearance()
     }
 
     override func mouseUp(with event: NSEvent) {
         let inside = bounds.contains(convert(event.locationInWindow, from: nil))
         let fire = pressed && inside && isEnabledButton
         pressed = false
-        needsDisplay = true
+        hovered = inside
+        refreshAppearance()
         if fire { onClick() }
     }
 
+    private func refreshAppearance() {
+        wantsLayer = true
+        let scale: CGFloat = pressed ? 0.96 : (hovered && isEnabledButton ? 1.06 : 1)
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.12)
+        layer?.transform = CATransform3DMakeScale(scale, scale, 1)
+        CATransaction.commit()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
-        (pressed ? fillColor.blended(withFraction: 0.12, of: .black) ?? fillColor : fillColor).setFill()
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        let palette = colors()
+        palette.fill.setFill()
         shape.fill()
-        if drawsBorder {
-            ink.withAlphaComponent(0.38).setStroke()
+        if !hovered && !pressed {
+            NSColor.black.withAlphaComponent(0.10).setStroke()
             shape.lineWidth = 1
             shape.stroke()
         }
         let glyph: CGFloat = 12
         let gap: CGFloat = 6
         let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        let color = isEnabledButton ? ink : ink.withAlphaComponent(0.45)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: palette.ink]
         let textSize = (title as NSString).size(withAttributes: attributes)
         let groupWidth = glyph + gap + textSize.width
         let originX = max(8, (bounds.width - groupWidth) / 2)
         let glyphRect = NSRect(x: originX, y: (bounds.height - glyph) / 2, width: glyph, height: glyph)
-        if let image = Self.tintedSymbol(symbol, tint: ink) {
-            image.draw(in: glyphRect, from: .zero, operation: .sourceOver, fraction: isEnabledButton ? 1 : 0.45)
+        if let image = Self.tintedSymbol(symbol, tint: palette.ink) {
+            image.draw(in: glyphRect, from: .zero, operation: .sourceOver, fraction: 1)
         }
         let textY = (bounds.height - textSize.height) / 2
         (title as NSString).draw(at: NSPoint(x: originX + glyph + gap, y: textY), withAttributes: attributes)
+    }
+
+    private func colors() -> (fill: NSColor, ink: NSColor) {
+        let teal = NSColor(calibratedRed: 0.14, green: 0.46, blue: 0.49, alpha: 1)
+        let brightRed = NSColor(calibratedRed: 0.95, green: 0.18, blue: 0.16, alpha: 1)
+        let accent = launchStyle ? teal : brightRed
+        if !isEnabledButton {
+            return (NSColor(calibratedWhite: 0.98, alpha: 0.55), accent.withAlphaComponent(0.45))
+        }
+        if pressed {
+            let deeper = launchStyle
+                ? NSColor(calibratedRed: 0.08, green: 0.34, blue: 0.37, alpha: 1)
+                : NSColor(calibratedRed: 0.72, green: 0.08, blue: 0.07, alpha: 1)
+            return (deeper, .white)
+        }
+        if hovered {
+            return (accent, .white)
+        }
+        return (NSColor(calibratedWhite: 0.98, alpha: 0.96), accent)
     }
 
     /// Palette colors bake the ink in. sourceAtop then replaces any leftover
@@ -2144,6 +2209,16 @@ final class LauncherWindow: NSWindow {
     }
 }
 
+private final class ShrinkEnd: NSObject, CAAnimationDelegate {
+    var done: () -> Void = {}
+    private var fired = false
+    func animationDidStop(_ anim: CAAnimation, finished flag: Bool) {
+        guard !fired else { return }
+        fired = true
+        done()
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: LauncherWindow!
     private let model = WorkflowModel()
@@ -2151,6 +2226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var miniActive = false
     private var shrinkWindow: NSWindow?
     private var shrinkToken = 0
+    private var shrinkEnd: ShrinkEnd?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -2169,6 +2245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         shrinkToken += 1
         shrinkWindow?.orderOut(nil)
         shrinkWindow = nil
+        shrinkEnd = nil
         miniActive = false
         model.suppressFloatToggle = false
         window.holdHidden = false
@@ -2226,11 +2303,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.orderOut(nil)
         mini?.show()
         hideMainWindowIfShownAgain()
-        guard let shot, let target = mini?.mascotScreenFrame() else {
-            LauncherLog.write("mini: animation finished, showing only mascot")
+        guard let shot else {
+            LauncherLog.write("mini: dock animation finished, showing only mascot")
             return
         }
-        playShrink(image: shot.image, from: shot.frame, to: target)
+        playDockShrink(image: shot.image, from: shot.frame)
     }
 
     private func contentSnapshot() -> (image: NSImage, frame: NSRect)? {
@@ -2245,10 +2322,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return (image, screen)
     }
 
-    private func playShrink(image: NSImage, from start: NSRect, to target: NSRect) {
+    /// Public Dock geometry only: the reserved edge of the screen that holds the window.
+    private func dockTarget(near windowFrame: NSRect) -> NSRect {
+        let screen = NSScreen.screens.first { $0.frame.intersects(windowFrame) } ?? NSScreen.main
+        guard let screen else {
+            return NSRect(x: windowFrame.midX - 27, y: max(0, windowFrame.minY - 70), width: 54, height: 54)
+        }
+        let full = screen.frame
+        let visible = screen.visibleFrame
+        let bottom = visible.minY - full.minY
+        let top = full.maxY - visible.maxY
+        let left = visible.minX - full.minX
+        let right = full.maxX - visible.maxX
+        let side: CGFloat = 54
+        let x = min(max(full.midX - side / 2, full.minX + 8), full.maxX - side - 8)
+        let y = min(max(full.midY - side / 2, full.minY + 8), full.maxY - side - 8)
+        if bottom >= 12 && bottom >= top && bottom >= left && bottom >= right {
+            return NSRect(x: x, y: full.minY + max(2, (bottom - side) / 2), width: side, height: side)
+        }
+        if top >= 12 && top >= left && top >= right {
+            return NSRect(x: x, y: full.maxY - side - max(2, (top - side) / 2), width: side, height: side)
+        }
+        if left >= 12 && left >= right {
+            return NSRect(x: full.minX + max(2, (left - side) / 2), y: y, width: side, height: side)
+        }
+        if right >= 12 {
+            return NSRect(x: full.maxX - side - max(2, (right - side) / 2), y: y, width: side, height: side)
+        }
+        return NSRect(x: x, y: full.minY + 4, width: side, height: side)
+    }
+
+    /// The previous shrink resized an NSWindow and an NSImageView every frame, which stuttered.
+    /// This leaves the overlay window fixed and only transforms one layer toward the Dock.
+    private func playDockShrink(image: NSImage, from start: NSRect) {
         shrinkWindow?.orderOut(nil)
+        let screen = NSScreen.screens.first { $0.frame.intersects(start) } ?? NSScreen.main
+        let hostFrame = screen?.frame ?? start
+        let target = dockTarget(near: start)
         let panel = NSPanel(
-            contentRect: start,
+            contentRect: hostFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -2256,42 +2368,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-        let imageView = NSImageView(frame: NSRect(origin: .zero, size: start.size))
-        imageView.image = image
-        imageView.imageScaling = .scaleAxesIndependently
-        imageView.autoresizingMask = [.width, .height]
-        panel.contentView = imageView
-        panel.setFrame(start, display: true)
-        panel.orderFrontRegardless()
+        let host = NSView(frame: NSRect(origin: .zero, size: hostFrame.size))
+        host.wantsLayer = true
+        panel.contentView = host
+        let picture = CALayer()
+        picture.contents = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        picture.contentsGravity = .resize
+        picture.contentsScale = window.backingScaleFactor
+        picture.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        let localStart = NSRect(
+            x: start.minX - hostFrame.minX,
+            y: start.minY - hostFrame.minY,
+            width: start.width,
+            height: start.height
+        )
+        let localTarget = NSRect(
+            x: target.minX - hostFrame.minX,
+            y: target.minY - hostFrame.minY,
+            width: target.width,
+            height: target.height
+        )
+        picture.bounds = NSRect(origin: .zero, size: localStart.size)
+        picture.position = CGPoint(x: localStart.midX, y: localStart.midY)
+        host.layer?.addSublayer(picture)
         shrinkWindow = panel
         shrinkToken += 1
         let token = shrinkToken
-        let scale = min(target.width / max(start.width, 1), target.height / max(start.height, 1))
-        let endSize = NSSize(width: start.width * scale, height: start.height * scale)
-        let end = NSRect(
-            x: target.midX - endSize.width / 2,
-            y: target.midY - endSize.height / 2,
-            width: endSize.width,
-            height: endSize.height
-        )
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.45
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().setFrame(end, display: true)
-        }, completionHandler: { [weak self] in
-            guard let self, token == self.shrinkToken else {
-                panel.orderOut(nil)
-                return
-            }
+        let uniform = min(localTarget.width / max(localStart.width, 1), localTarget.height / max(localStart.height, 1))
+        let end = CATransform3DMakeScale(uniform, uniform, 1)
+        let endPosition = CGPoint(x: localTarget.midX, y: localTarget.midY)
+        let watcher = ShrinkEnd()
+        watcher.done = { [weak self] in
             panel.orderOut(nil)
+            guard let self, token == self.shrinkToken else { return }
             if self.shrinkWindow === panel { self.shrinkWindow = nil }
-            LauncherLog.write("mini: animation finished, showing only mascot")
-        })
+            self.shrinkEnd = nil
+            LauncherLog.write("mini: dock animation finished, showing only mascot")
+        }
+        shrinkEnd = watcher
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = NSValue(point: picture.position)
+        move.toValue = NSValue(point: endPosition)
+        move.duration = 0.42
+        move.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        move.fillMode = .forwards
+        move.isRemovedOnCompletion = false
+        move.delegate = watcher
+        let scale = CABasicAnimation(keyPath: "transform")
+        scale.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+        scale.toValue = NSValue(caTransform3D: end)
+        scale.duration = 0.42
+        scale.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        scale.fillMode = .forwards
+        scale.isRemovedOnCompletion = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        picture.position = endPosition
+        picture.transform = end
+        CATransaction.commit()
+        picture.add(move, forKey: "dock-move")
+        picture.add(scale, forKey: "dock-scale")
+        panel.orderFrontRegardless()
     }
 
     private func buildMenu() {

@@ -3,7 +3,8 @@
 ## 1.2.6 - 2026-11-30
 
 - Minimizing with the float switch on no longer bounces through the Dock. `windowShouldMiniaturize` was not a delegate method and never ran.
-- Minimize with the float switch on shrinks a snapshot of the window onto the mascot. The real window is ordered out and is not deminiaturized, so it does not fly back out of the Dock.
+- Minimize with the float switch on scales a snapshot toward the Dock. The real window is ordered out and is not miniaturized, so it does not fly back.
+- The floating start and close buttons share a light rounded background, use the launch teal and a brighter red, and darken and grow slightly under the pointer.
 
 ## 1.2.5 - 2026-11-30
 
