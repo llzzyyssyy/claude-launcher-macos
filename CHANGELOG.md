@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.8 - 2026-11-30
+
+- Fixed a false failure after Clash had already come back. One-click start was also saving Clash Verge’s WebKit and AppKit helper processes; `open` on those .xpc bundles exits 1, so restore was marked failed even though Clash Verge.app reopened and TUN was on. Only real .app bundles are saved or reopened, old session files are cleaned on load, and success is the Clash app actually running (and the 198.18 interface when TUN was on). The wait is at most 15 seconds.
+
 ## 1.1.7 - 2026-11-30
 
 - One-click shutdown restores Clash after Claude has quit and Tailscale’s own status is down, only when that Clash was running and was closed by one-click start. The remembered state is `~/Library/Application Support/ClaudeLauncher/clash-restore.json`. Service-mode TUN is turned back on through the local controller, and the same Clash app is reopened. If Tailscale does not go down in time, Clash stays off.

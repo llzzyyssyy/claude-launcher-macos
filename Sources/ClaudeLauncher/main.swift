@@ -82,6 +82,39 @@ enum Shell {
         return CommandResult(status: process.terminationStatus, output: text)
     }
 
+    /// Launch a GUI app without capturing its output. `open` otherwise stays alive
+    /// because the new app inherits the pipes, and killing it looks like a failed launch.
+    static func launch(_ executable: String, _ arguments: [String], timeout: TimeInterval = 5) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        if let nullInput = FileHandle(forReadingAtPath: "/dev/null") {
+            process.standardInput = nullInput
+        }
+        if let nullOutput = FileHandle(forWritingAtPath: "/dev/null") {
+            process.standardOutput = nullOutput
+            process.standardError = nullOutput
+        }
+        do {
+            try process.run()
+        } catch {
+            return -1
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if process.isRunning {
+            process.terminate()
+            Thread.sleep(forTimeInterval: 0.2)
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+            }
+        }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+
     static func quote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
@@ -338,36 +371,28 @@ enum ClashController {
 
     /// Turn TUN back on through the same local controller used to turn it off. Bounded; never waits forever.
     static func enableTun() -> Result<String, Error> {
-        let discovered = configFiles()
-        let deadline = Date().addingTimeInterval(8)
-        var sockets = candidateSockets(extra: discovered.sockets)
-        while sockets.isEmpty && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.4)
-            sockets = candidateSockets(extra: discovered.sockets)
-        }
-        guard !sockets.isEmpty else {
-            return .failure(launcherError("找不到 Clash 的控制接口，没能恢复 TUN", code: 50))
-        }
+        let deadline = Date().addingTimeInterval(15)
         var patched = false
-        for socket in sockets {
-            guard let access = openController(socket: socket, secrets: discovered.secrets) else { continue }
-            let body = Data(ClashRuntimeParser.enableTunBody.utf8)
-            let response = UnixSocketHTTP.send(socketPath: socket, method: "PATCH", path: "/configs", body: body, bearer: access.bearer, timeout: 5)
-            if let response, (200..<300).contains(response.status) {
-                patched = true
-                LauncherLog.write("clash tun enable requested \(socket)")
-            } else {
-                LauncherLog.write("clash tun enable failed status=\(response?.status ?? -1) socket=\(socket)")
+        while Date() < deadline {
+            if capturePresent() { return .success("已恢复 Clash TUN") }
+            if !patched {
+                let discovered = configFiles()
+                for socket in candidateSockets(extra: discovered.sockets) {
+                    guard let access = openController(socket: socket, secrets: discovered.secrets) else { continue }
+                    let body = Data(ClashRuntimeParser.enableTunBody.utf8)
+                    let response = UnixSocketHTTP.send(socketPath: socket, method: "PATCH", path: "/configs", body: body, bearer: access.bearer, timeout: 5)
+                    if let response, (200..<300).contains(response.status) {
+                        patched = true
+                        LauncherLog.write("clash tun enable requested \(socket)")
+                    } else {
+                        LauncherLog.write("clash tun enable failed status=\(response?.status ?? -1) socket=\(socket)")
+                    }
+                }
             }
-        }
-        guard patched else {
-            return .failure(launcherError("请求恢复 Clash TUN 失败", code: 51))
-        }
-        let appear = Date().addingTimeInterval(8)
-        while Date() < appear {
             if capturePresent() { return .success("已恢复 Clash TUN") }
             Thread.sleep(forTimeInterval: 0.4)
         }
+        if capturePresent() { return .success("已恢复 Clash TUN") }
         return .failure(launcherError("已请求打开 Clash TUN，但 198.18 网卡没有回来", code: 52))
     }
 
@@ -540,7 +565,7 @@ enum ClashRestoreStore {
               let plan = try? JSONDecoder().decode(ClashRestorePlan.self, from: data) else {
             return .inactive
         }
-        return plan
+        return plan.sanitized()
     }
 
     static func save(_ plan: ClashRestorePlan) {
@@ -1155,37 +1180,41 @@ final class WorkflowModel: ObservableObject {
     }
 
     private func reopenClashApps(_ apps: [ClashAppRecord]) -> Result<String, Error> {
-        var opened: [String] = []
-        for app in apps {
-            guard FileManager.default.fileExists(atPath: app.path) else {
-                LauncherLog.write("clash app path missing")
-                return .failure(launcherError("没能重新打开 Clash：找不到原来的应用", code: 54))
-            }
-            let result = Shell.run("/usr/bin/open", [app.path], timeout: 8)
-            if result.status != 0 {
-                LauncherLog.write("clash open failed status=\(result.status)")
-                return .failure(launcherError("没能重新打开 Clash", code: 55))
-            }
-            opened.append(app.path)
+        let launchable = ClashRestorePlan.launchableApps(apps)
+        guard !launchable.isEmpty else {
+            return .failure(launcherError("没能重新打开 Clash：找不到原来的应用", code: 54))
         }
-        let deadline = Date().addingTimeInterval(5)
-        var running = false
-        while Date() < deadline && !running {
-            DispatchQueue.main.sync {
-                running = NSWorkspace.shared.runningApplications.contains { app in
-                    let path = app.bundleURL?.path ?? ""
-                    let identifier = app.bundleIdentifier ?? ""
-                    if opened.contains(path) { return true }
-                    return apps.contains { !$0.bundleIdentifier.isEmpty && $0.bundleIdentifier == identifier }
-                }
+        for app in launchable where !FileManager.default.fileExists(atPath: app.path) {
+            LauncherLog.write("clash app path missing")
+            return .failure(launcherError("没能重新打开 Clash：找不到原来的应用", code: 54))
+        }
+        for app in launchable {
+            let status = Shell.launch("/usr/bin/open", [app.path], timeout: 5)
+            LauncherLog.write("clash open status=\(status) app=\(URL(fileURLWithPath: app.path).lastPathComponent)")
+        }
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            if ClashLaunchCheck.isVisible(clashSnapshots(), expected: launchable) {
+                LauncherLog.write("clash app visible")
+                return .success(planTunNote(apps: launchable))
             }
-            if !running { Thread.sleep(forTimeInterval: 0.3) }
+            Thread.sleep(forTimeInterval: 0.4)
         }
-        guard running else {
-            return .failure(launcherError("已请求打开 Clash，但应用没有出现", code: 56))
+        return .failure(launcherError("没能重新打开 Clash", code: 55))
+    }
+
+    private func clashSnapshots() -> [ClashProcessSnapshot] {
+        var snapshots: [ClashProcessSnapshot] = []
+        DispatchQueue.main.sync {
+            snapshots = NSWorkspace.shared.runningApplications.map { app in
+                ClashProcessSnapshot(
+                    path: app.bundleURL?.path ?? "",
+                    bundleIdentifier: app.bundleIdentifier ?? "",
+                    name: app.localizedName ?? ""
+                )
+            }
         }
-        LauncherLog.write("clash app reopened count=\(opened.count)")
-        return .success(planTunNote(apps: apps))
+        return snapshots
     }
 
     private func planTunNote(apps: [ClashAppRecord]) -> String {

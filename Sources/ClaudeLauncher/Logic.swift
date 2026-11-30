@@ -5,8 +5,8 @@ import Foundation
 // Self-tests cover the parsers so the VPN decisions can be checked without a Mac.
 
 enum LauncherVersion {
-    static let marketing = "1.1.7"
-    static let userAgent = "ClaudeLauncher/1.1.7"
+    static let marketing = "1.1.8"
+    static let userAgent = "ClaudeLauncher/1.1.8"
 }
 
 // MARK: - Trace and supported regions
@@ -458,14 +458,44 @@ struct ClashRestorePlan: Codable, Equatable {
     /// Remember a restore only when this start found Clash actually running and is shutting it down.
     /// A live core with TUN already off, and no Clash app, is not something we turned off.
     static func decide(apps: [ClashAppRecord], tunWasEnabled: Bool, serviceMode: Bool) -> ClashRestorePlan {
-        let rememberedApps = apps.filter { !$0.path.isEmpty }
+        let rememberedApps = launchableApps(apps)
         let shouldRestore = !rememberedApps.isEmpty || tunWasEnabled
         return ClashRestorePlan(
             shouldRestore: shouldRestore,
-            apps: shouldRestore ? rememberedApps : [],
+            apps: rememberedApps,
             tunWasEnabled: tunWasEnabled,
             serviceMode: shouldRestore && serviceMode
         )
+    }
+
+    /// Old session files also listed Clash Verge's WebKit and AppKit XPC helpers.
+    /// `open` on those .xpc bundles fails, so they must never be launched.
+    func sanitized() -> ClashRestorePlan {
+        guard shouldRestore else { return .inactive }
+        return ClashRestorePlan.decide(apps: apps, tunWasEnabled: tunWasEnabled, serviceMode: serviceMode)
+    }
+
+    static func launchableApps(_ apps: [ClashAppRecord]) -> [ClashAppRecord] {
+        var seen: Set<String> = []
+        var result: [ClashAppRecord] = []
+        for app in apps where isLaunchableApp(path: app.path, bundleIdentifier: app.bundleIdentifier) {
+            let key = app.path.lowercased()
+            if seen.insert(key).inserted {
+                result.append(app)
+            }
+        }
+        return result
+    }
+
+    static func isLaunchableApp(path: String, bundleIdentifier: String) -> Bool {
+        let lowerPath = path.lowercased()
+        let lowerID = bundleIdentifier.lowercased()
+        if lowerPath.isEmpty { return false }
+        if lowerID.hasPrefix("com.apple.") { return false }
+        if lowerPath.contains(".xpc") || lowerPath.contains("/xpcservices/") || lowerPath.contains(".framework/") {
+            return false
+        }
+        return URL(fileURLWithPath: path).pathExtension.lowercased() == "app"
     }
 }
 
@@ -485,6 +515,56 @@ enum ClashRestoreGate {
             return .blocked("Tailscale 没有在限时内断开，没有恢复 Clash，避免和 Tailscale 抢流量")
         }
         return .restore
+    }
+}
+
+struct ClashProcessSnapshot: Equatable {
+    var path: String
+    var bundleIdentifier: String
+    var name: String
+}
+
+enum ClashLaunchCheck {
+    /// The GUI is the proof. `open` often returns non-zero, or is killed because the
+    /// new app inherited its output pipes, after Launch Services has already started Clash.
+    static func succeeded(openStatus: Int32, visible: Bool) -> Bool {
+        visible
+    }
+
+    static func isVisible(_ running: [ClashProcessSnapshot], expected: [ClashAppRecord]) -> Bool {
+        for process in running where matches(process, expected: expected) {
+            return true
+        }
+        return false
+    }
+
+    static func matches(_ process: ClashProcessSnapshot, expected: [ClashAppRecord]) -> Bool {
+        let path = process.path
+        let identifier = process.bundleIdentifier.lowercased()
+        let name = process.name.lowercased()
+        for record in expected {
+            if !record.bundleIdentifier.isEmpty && identifier == record.bundleIdentifier.lowercased() {
+                return true
+            }
+            if pathsMatch(running: path, saved: record.path) {
+                return true
+            }
+        }
+        if identifier.contains("clash-verge") || identifier.contains("clash.verge") {
+            return true
+        }
+        if name == "clash verge" {
+            return true
+        }
+        return false
+    }
+
+    static func pathsMatch(running: String, saved: String) -> Bool {
+        guard !saved.isEmpty else { return false }
+        if running == saved { return true }
+        let savedName = URL(fileURLWithPath: saved).lastPathComponent
+        guard !savedName.isEmpty else { return false }
+        return running.hasSuffix("/" + savedName) || running.contains("/" + savedName + "/")
     }
 }
 
@@ -1123,6 +1203,51 @@ func runSelfTests() -> Int32 {
     expect(ClashRestoreGate.outcome(claudeQuit: false, tailscaleDown: true, shouldRestore: true) == .blocked("Claude 还没完全退出，没有恢复 Clash"), "do not restore clash while claude is up")
     expect(ClashRestoreGate.outcome(claudeQuit: true, tailscaleDown: false, shouldRestore: true) == .blocked("Tailscale 没有在限时内断开，没有恢复 Clash，避免和 Tailscale 抢流量"), "do not restore clash while tailscale is up")
     expect(ClashRestoreGate.outcome(claudeQuit: true, tailscaleDown: true, shouldRestore: true) == .restore, "restore clash only after both are down")
+    let verge = ClashAppRecord(path: "/Applications/Clash Verge.app", bundleIdentifier: "io.github.clash-verge-rev.clash-verge-rev")
+    let translocated = ClashProcessSnapshot(
+        path: "/private/var/folders/xx/AppTranslocation/Clash Verge.app",
+        bundleIdentifier: "io.github.clash-verge-rev.clash-verge-rev",
+        name: "Clash Verge"
+    )
+    expect(ClashLaunchCheck.succeeded(openStatus: 1, visible: true), "open failure still counts when clash is visible")
+    expect(ClashLaunchCheck.succeeded(openStatus: 9, visible: true), "killed open still counts when clash is visible")
+    expect(!ClashLaunchCheck.succeeded(openStatus: 0, visible: false), "open success does not count when clash never appears")
+    expect(!ClashLaunchCheck.succeeded(openStatus: 1, visible: false), "real open failure stays a failure")
+    expect(ClashLaunchCheck.isVisible([translocated], expected: [verge]), "translocated clash verge matches saved bundle id")
+    expect(ClashLaunchCheck.isVisible([
+        ClashProcessSnapshot(path: "/Applications/Clash Verge.app", bundleIdentifier: "", name: "Clash Verge")
+    ], expected: [verge]), "clash verge path and name match")
+    expect(!ClashLaunchCheck.isVisible([
+        ClashProcessSnapshot(path: "/Applications/Safari.app", bundleIdentifier: "com.apple.Safari", name: "Safari")
+    ], expected: [verge]), "unrelated app is not clash")
+    let webKitGPU = ClashAppRecord(
+        path: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc",
+        bundleIdentifier: "com.apple.WebKit.GPU"
+    )
+    let webKitNet = ClashAppRecord(
+        path: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc",
+        bundleIdentifier: "com.apple.WebKit.Networking"
+    )
+    let themeWidget = ClashAppRecord(
+        path: "/System/Library/Frameworks/AppKit.framework/Versions/C/XPCServices/com.apple.appkit.xpc.ThemeWidgetControlViewService.xpc",
+        bundleIdentifier: "com.apple.appkit.xpc.ThemeWidgetControlViewService"
+    )
+    let withHelpers = ClashRestorePlan.decide(
+        apps: [verge, webKitGPU, webKitNet, themeWidget],
+        tunWasEnabled: true,
+        serviceMode: true
+    )
+    expect(withHelpers.apps == [verge], "only the top-level clash app is saved")
+    expect(withHelpers.shouldRestore && withHelpers.tunWasEnabled && withHelpers.serviceMode, "tun restore stays when helpers are dropped")
+    let oldFile = ClashRestorePlan(shouldRestore: true, apps: [verge, webKitGPU, webKitNet, themeWidget], tunWasEnabled: true, serviceMode: true)
+    expect(oldFile.sanitized().apps == [verge], "old restore file drops xpc helpers")
+    expect(!ClashRestorePlan.isLaunchableApp(path: webKitGPU.path, bundleIdentifier: webKitGPU.bundleIdentifier), "webkit xpc is not launchable")
+    expect(ClashLaunchCheck.isVisible([
+        ClashProcessSnapshot(path: "/Applications/Clash Verge.app", bundleIdentifier: "io.github.clash-verge-rev.clash-verge-rev", name: "Clash Verge")
+    ], expected: oldFile.sanitized().apps), "visible clash app is enough after helpers are removed")
+    expect(!ClashLaunchCheck.isVisible([
+        ClashProcessSnapshot(path: webKitNet.path, bundleIdentifier: webKitNet.bundleIdentifier, name: "Clash Verge Networking")
+    ], expected: [verge]), "webkit helper is not the clash app")
     let encoded = String(data: (try? JSONEncoder().encode(serviceTun)) ?? Data(), encoding: .utf8) ?? ""
     let decoded = try? JSONDecoder().decode(ClashRestorePlan.self, from: Data(encoded.utf8))
     expect(decoded == serviceTun, "clash restore plan round trip")
