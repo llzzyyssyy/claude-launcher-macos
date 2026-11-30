@@ -5,8 +5,8 @@ import Foundation
 // Self-tests cover the parsers so the VPN decisions can be checked without a Mac.
 
 enum LauncherVersion {
-    static let marketing = "1.2.1"
-    static let userAgent = "ClaudeLauncher/1.2.1"
+    static let marketing = "1.2.2"
+    static let userAgent = "ClaudeLauncher/1.2.2"
 }
 
 // MARK: - Trace and supported regions
@@ -599,6 +599,15 @@ enum MiniFrame {
         guard visible else { return fallback }
         let containing = screens.first { $0.contains(center) } ?? home
         return clampedOrigin(x: saved.x, y: saved.y, width: width, height: height, screen: containing)
+    }
+
+    /// Grow the panel around a collapsed icon without moving that icon.
+    /// Buttons are stacked under it, so the extra height hangs below and the extra width is centered.
+    static func expandedOrigin(iconOrigin: CGPoint, collapsed: CGSize, expanded: CGSize) -> CGPoint {
+        CGPoint(
+            x: iconOrigin.x + (collapsed.width - expanded.width) / 2,
+            y: iconOrigin.y + collapsed.height - expanded.height
+        )
     }
 }
 
@@ -1293,6 +1302,8 @@ func runSelfTests() -> Int32 {
     expect(kept.x == 100 && kept.y == 100, "on-screen mini position is kept")
     let reset = MiniFrame.resolvedOrigin(saved: CGPoint(x: -5000, y: 40), width: 64, height: 64, preferred: screen, screens: [screen])
     expect(reset.x == fresh.x && reset.y == fresh.y, "off-screen mini position is reset")
+    let grown = MiniFrame.expandedOrigin(iconOrigin: CGPoint(x: 100, y: 200), collapsed: CGSize(width: 64, height: 64), expanded: CGSize(width: 148, height: 136))
+    expect(grown.x == 100 + (64 - 148) / 2 && grown.y == 200 + 64 - 136, "hover grows around the icon")
     let encoded = String(data: (try? JSONEncoder().encode(serviceTun)) ?? Data(), encoding: .utf8) ?? ""
     let decoded = try? JSONDecoder().decode(ClashRestorePlan.self, from: Data(encoded.utf8))
     expect(decoded == serviceTun, "clash restore plan round trip")

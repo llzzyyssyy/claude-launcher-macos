@@ -643,6 +643,7 @@ final class WorkflowModel: ObservableObject {
     @Published var isShuttingDown = false
     @Published var summary = "点击上方按钮，按顺序准备并启动"
     @Published var ipDisplay = "尚未检测"
+    @Published var floatAfterStart = FloatPreference.enabled
 
     private let tailscaleName = "Tailscale"
     var requestExpand: (() -> Void)?
@@ -1170,7 +1171,11 @@ final class WorkflowModel: ObservableObject {
             self.isRunning = false
             self.isShuttingDown = false
             guard collapse else { return }
-            LauncherLog.write("mini: finish scheduled collapse hasCallback=\(self.requestCollapse != nil)")
+            LauncherLog.write("mini: finish scheduled collapse hasCallback=\(self.requestCollapse != nil) enabled=\(FloatPreference.enabled)")
+            guard FloatPreference.enabled else {
+                LauncherLog.write("mini: floating disabled, staying on full window")
+                return
+            }
             // Let the SwiftUI update land first. Updating the hosting view in the
             // same turn as orderOut puts the main window back on screen.
             DispatchQueue.main.async { [weak self] in
@@ -1551,7 +1556,18 @@ struct ContentView: View {
                     .help("退出 Claude 和 Tailscale。如果一键启动关掉过 Clash，会在 Tailscale 确认断开后把它恢复到原来的状态")
                 }
                 .padding(.top, 16)
-                .padding(.bottom, 18)
+                .padding(.bottom, 12)
+
+                Toggle(isOn: $model.floatAfterStart) {
+                    Text("启动成功后缩小为悬浮图标")
+                        .font(.system(size: 12))
+                }
+                .toggleStyle(.switch)
+                .onChange(of: model.floatAfterStart) { enabled in
+                    FloatPreference.enabled = enabled
+                    if !enabled { model.showFullWindow() }
+                }
+                .padding(.bottom, 8)
 
                 ForEach(model.steps) { step in
                     StepRow(step: step)
@@ -1620,6 +1636,20 @@ struct ContentView: View {
     }
 }
 
+private enum FloatPreference {
+    static let key = "claudeLauncher.floatAfterStart"
+
+    static var enabled: Bool {
+        get {
+            guard UserDefaults.standard.object(forKey: key) != nil else { return true }
+            return UserDefaults.standard.bool(forKey: key)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: key)
+        }
+    }
+}
+
 // MARK: - Floating mini icon
 
 private final class MiniFloatRootView: NSView {
@@ -1629,7 +1659,6 @@ private final class MiniFloatRootView: NSView {
     var onDragBegan: () -> NSPoint = { .zero }
     var onDragMoved: (CGSize, NSPoint) -> Void = { _, _ in }
     var onDragEnded: () -> Void = {}
-    var buttonsLead = false
     var showsButtons = false
 
     private let icon = NSImageView()
@@ -1711,17 +1740,23 @@ private final class MiniFloatRootView: NSView {
 
     override func layout() {
         super.layout()
-        let iconSide: CGFloat = 52
         let pad: CGFloat = 6
+        let iconSide: CGFloat = 52
+        let buttonHeight: CGFloat = 30
+        let gap: CGFloat = 6
         launch.isHidden = !showsButtons
         shutdown.isHidden = !showsButtons
-        let iconX = showsButtons && buttonsLead ? bounds.width - pad - iconSide : pad
-        icon.frame = NSRect(x: iconX, y: (bounds.height - iconSide) / 2, width: iconSide, height: iconSide)
-        let buttonX: CGFloat = buttonsLead ? pad : pad + iconSide + 8
-        let stackHeight: CGFloat = 28 + 6 + 28
-        let stackY = (bounds.height - stackHeight) / 2
-        shutdown.frame = NSRect(x: buttonX, y: stackY, width: 132, height: 28)
-        launch.frame = NSRect(x: buttonX, y: stackY + 34, width: 132, height: 28)
+        let iconX = (bounds.width - iconSide) / 2
+        if showsButtons {
+            let iconY = bounds.height - pad - iconSide
+            icon.frame = NSRect(x: iconX, y: iconY, width: iconSide, height: iconSide)
+            let buttonWidth = bounds.width - pad * 2
+            let launchY = iconY - gap - buttonHeight
+            launch.frame = NSRect(x: pad, y: launchY, width: buttonWidth, height: buttonHeight)
+            shutdown.frame = NSRect(x: pad, y: launchY - gap - buttonHeight, width: buttonWidth, height: buttonHeight)
+        } else {
+            icon.frame = NSRect(x: iconX, y: (bounds.height - iconSide) / 2, width: iconSide, height: iconSide)
+        }
         launch.isEnabled = !model.isRunning
         shutdown.isEnabled = !model.isRunning
     }
@@ -1764,7 +1799,7 @@ private final class MiniFloatController {
     private var panel: NSPanel?
     private var root: MiniFloatRootView?
     private let collapsed = NSSize(width: 64, height: 64)
-    private let expanded = NSSize(width: 220, height: 80)
+    private let expanded = NSSize(width: 148, height: 136)
     private var dragging = false
     private var iconOrigin = NSPoint.zero
 
@@ -1846,16 +1881,9 @@ private final class MiniFloatController {
 
     private func setHover(_ hovering: Bool) {
         guard !dragging || !hovering else { return }
-        let screen = panel?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        root?.buttonsLead = MiniFrame.buttonsLead(
-            iconX: iconOrigin.x,
-            iconWidth: collapsed.width,
-            extraWidth: expanded.width - collapsed.width,
-            screen: screen
-        )
         root?.showsButtons = hovering && !dragging
         root?.needsLayout = true
-        applyFrame(expanded: hovering && !dragging, screen: screen)
+        applyFrame(expanded: hovering && !dragging)
     }
 
     private func drag(_ translation: CGSize, from start: NSPoint) {
@@ -1867,18 +1895,20 @@ private final class MiniFloatController {
             height: collapsed.height,
             screen: screen
         )
-        applyFrame(expanded: false, screen: screen)
+        applyFrame(expanded: false)
     }
 
-    private func applyFrame(expanded showingButtons: Bool, screen: NSRect) {
+    private func applyFrame(expanded showingButtons: Bool) {
         guard let panel else { return }
         let size = showingButtons ? expanded : collapsed
-        var origin = iconOrigin
-        if showingButtons && root?.buttonsLead == true {
-            origin.x -= expanded.width - collapsed.width
-        }
-        let clamped = MiniFrame.clampedOrigin(x: origin.x, y: origin.y, width: size.width, height: size.height, screen: screen)
-        panel.setFrame(NSRect(origin: clamped, size: size), display: true)
+        let origin = showingButtons
+            ? MiniFrame.expandedOrigin(
+                iconOrigin: iconOrigin,
+                collapsed: CGSize(width: collapsed.width, height: collapsed.height),
+                expanded: CGSize(width: expanded.width, height: expanded.height)
+            )
+            : iconOrigin
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
         root?.needsLayout = true
     }
 

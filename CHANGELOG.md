@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2 - 2026-11-30
+
+- Hover buttons stack under the floating icon and the icon stays put. A switch, 「启动成功后缩小为悬浮图标」, defaults on and can keep the full window after a successful start.
+
 ## 1.2.1 - 2026-11-30
 
 - The floating icon now appears after a successful start. The main window is hidden on the next turn, after SwiftUI has applied the success state, and it is hidden again if that update shows it. A saved position off the visible screens is discarded. The footer reads version, then author, then email.
