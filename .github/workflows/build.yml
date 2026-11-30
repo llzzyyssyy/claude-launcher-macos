@@ -19,7 +19,7 @@ jobs:
         run: ./build.sh
 
       - name: Run self-test
-        run: ./build/Claude\ 启动器.app/Contents/MacOS/ClaudeLauncher --self-test
+        run: ./build/Claude\ 启动助手.app/Contents/MacOS/ClaudeLauncher --self-test
 
       - name: Verify app bundle
-        run: codesign --verify --deep --strict --verbose=2 ./build/Claude\ 启动器.app
+        run: codesign --verify --deep --strict --verbose=2 ./build/Claude\ 启动助手.app
