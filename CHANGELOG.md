@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.5 - 2026-11-30
+
+- Minimizing the window while 「启动成功后缩小为悬浮图标」 is on shows the floating mascot and does not leave a miniaturized window in the Dock. With the switch off, minimize stays the normal macOS behavior.
+- The main-window header shows the transparent mascot. The Dock, Finder, and app switcher still use the blue rounded icon.
+- The floating mascot slowly bobs, tilts, and breathes, and holds still while it is dragged.
+
 ## 1.2.4 - 2026-11-30
 
 - Enlarged the window-header mark to 48 points and cropped it to the blue rounded square, so it no longer sits in an empty margin.

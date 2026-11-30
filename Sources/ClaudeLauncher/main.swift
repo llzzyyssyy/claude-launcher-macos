@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Foundation
+import QuartzCore
 import SwiftUI
 
 // MARK: - Command execution
@@ -1524,7 +1525,7 @@ private struct StepRow: View {
 
 private enum HeaderMark {
     static let image: NSImage = {
-        guard let url = Bundle.main.url(forResource: "HeaderIcon", withExtension: "png"),
+        guard let url = Bundle.main.url(forResource: "FloatIcon", withExtension: "png"),
               let image = NSImage(contentsOf: url) else {
             return NSImage()
         }
@@ -1710,6 +1711,7 @@ private final class MiniFloatRootView: NSView {
             icon.image = NSImage(contentsOf: url)
         }
         icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.wantsLayer = true
         icon.toolTip = "双击回到完整窗口"
         addSubview(icon)
         launch.apply(title: "一键启动", symbol: "play.fill", launchStyle: true)
@@ -1756,6 +1758,7 @@ private final class MiniFloatRootView: NSView {
         if !dragging && hypot(dx, dy) < 6 { return }
         if !dragging {
             dragging = true
+            setIdlePaused(true)
             onHoverChanged(false)
             dragOrigin = onDragBegan()
         }
@@ -1765,10 +1768,17 @@ private final class MiniFloatRootView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasDragging = dragging
         if dragging { onDragEnded() }
         dragging = false
         downScreen = nil
         dragOrigin = nil
+        if wasDragging { setIdlePaused(false) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installIdleAnimation()
     }
 
     override func layout() {
@@ -1780,18 +1790,75 @@ private final class MiniFloatRootView: NSView {
         launch.isHidden = !showsButtons
         shutdown.isHidden = !showsButtons
         let iconX = (bounds.width - iconSide) / 2
+        let iconFrame: NSRect
         if showsButtons {
             let iconY = bounds.height - pad - iconSide
-            icon.frame = NSRect(x: iconX, y: iconY, width: iconSide, height: iconSide)
+            iconFrame = NSRect(x: iconX, y: iconY, width: iconSide, height: iconSide)
             let buttonWidth = bounds.width - pad * 2
             let launchY = iconY - gap - buttonHeight
             launch.frame = NSRect(x: pad, y: launchY, width: buttonWidth, height: buttonHeight)
             shutdown.frame = NSRect(x: pad, y: launchY - gap - buttonHeight, width: buttonWidth, height: buttonHeight)
         } else {
-            icon.frame = NSRect(x: iconX, y: (bounds.height - iconSide) / 2, width: iconSide, height: iconSide)
+            iconFrame = NSRect(x: iconX, y: (bounds.height - iconSide) / 2, width: iconSide, height: iconSide)
         }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        icon.frame = iconFrame
+        CATransaction.commit()
         launch.isEnabledButton = !model.isRunning
         shutdown.isEnabledButton = !model.isRunning
+        installIdleAnimation()
+    }
+
+    private func installIdleAnimation() {
+        icon.wantsLayer = true
+        guard let layer = icon.layer, layer.animation(forKey: "mascot-bob") == nil else { return }
+        let bob = CABasicAnimation(keyPath: "transform.translation.y")
+        bob.fromValue = -3
+        bob.toValue = 3
+        bob.duration = 2.7
+        bob.autoreverses = true
+        bob.repeatCount = .infinity
+        bob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        bob.isRemovedOnCompletion = false
+
+        let tilt = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        let degree = CGFloat.pi / 180
+        tilt.values = [0, 0, 3.5 * degree, -2.5 * degree, 1.5 * degree, 0, 0].map { NSNumber(value: Double($0)) }
+        tilt.keyTimes = [0, 0.42, 0.52, 0.64, 0.74, 0.86, 1].map { NSNumber(value: $0) }
+        tilt.duration = 8.6
+        tilt.repeatCount = .infinity
+        tilt.calculationMode = .cubic
+        tilt.isRemovedOnCompletion = false
+
+        let breath = CABasicAnimation(keyPath: "transform.scale")
+        breath.fromValue = 1
+        breath.toValue = 1.03
+        breath.duration = 3.4
+        breath.autoreverses = true
+        breath.repeatCount = .infinity
+        breath.timeOffset = 1.15
+        breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        breath.isRemovedOnCompletion = false
+
+        layer.add(bob, forKey: "mascot-bob")
+        layer.add(tilt, forKey: "mascot-tilt")
+        layer.add(breath, forKey: "mascot-breath")
+    }
+
+    private func setIdlePaused(_ paused: Bool) {
+        guard let layer = icon.layer else { return }
+        if paused {
+            let pausedAt = layer.convertTime(CACurrentMediaTime(), from: nil)
+            layer.speed = 0
+            layer.timeOffset = pausedAt
+            return
+        }
+        let pausedAt = layer.timeOffset
+        layer.speed = 1
+        layer.timeOffset = 0
+        layer.beginTime = 0
+        layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - pausedAt
     }
 
 }
@@ -2044,13 +2111,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showMiniIcon() {
         miniActive = true
+        if window.isMiniaturized {
+            LauncherLog.write("mini: deminiaturize then hide")
+            window.deminiaturize(nil)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.miniActive else { return }
+                self.window.orderOut(nil)
+                self.mini?.show()
+                self.hideMainWindowIfShownAgain()
+            }
+            return
+        }
         LauncherLog.write("mini: hiding main window visible=\(window.isVisible)")
         window.orderOut(nil)
         LauncherLog.write("mini: main window hidden visible=\(window.isVisible)")
         mini?.show()
+        hideMainWindowIfShownAgain()
+    }
+
+    private func hideMainWindowIfShownAgain() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.miniActive else { return }
-            if self.window.isVisible {
+            if self.window.isMiniaturized {
+                self.window.deminiaturize(nil)
+            }
+            if self.window.isVisible || self.window.isMiniaturized {
                 LauncherLog.write("mini: main window shown again after collapse, hiding")
                 self.window.orderOut(nil)
             }
@@ -2064,11 +2149,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let aboutItem = appMenu.addItem(withTitle: "关于 Claude 启动助手", action: #selector(showAbout), keyEquivalent: "")
         aboutItem.target = self
         appMenu.addItem(.separator())
+        let minimizeItem = appMenu.addItem(withTitle: "最小化", action: #selector(minimizeFromMenu(_:)), keyEquivalent: "m")
+        minimizeItem.target = self
         let quitItem = appMenu.addItem(withTitle: "退出 Claude 启动助手", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.target = NSApp
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func minimizeFromMenu(_ sender: Any?) {
+        window.performMiniaturize(sender)
     }
 
     @objc private func showAbout() {
@@ -2106,6 +2197,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let fitted = hosting.view.fittingSize
         if fitted.width > 200 && fitted.height > 200 {
             window.setContentSize(fitted)
+        }
+    }
+
+    func windowShouldMiniaturize(_ window: NSWindow) -> Bool {
+        guard window === self.window, FloatPreference.enabled else { return true }
+        LauncherLog.write("mini: minimize showing float")
+        DispatchQueue.main.async { [weak self] in
+            self?.showMiniIcon()
+        }
+        return false
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard (notification.object as? NSWindow) === window, FloatPreference.enabled else { return }
+        LauncherLog.write("mini: minimize showing float")
+        DispatchQueue.main.async { [weak self] in
+            self?.showMiniIcon()
         }
     }
 
