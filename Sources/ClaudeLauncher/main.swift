@@ -1389,6 +1389,32 @@ private func uniqueStrings(_ values: [String]) -> [String] {
 
 // MARK: - SwiftUI view
 
+private struct ActionButtonLabel: View {
+    var title: String
+    var symbol: String?
+    var spinning: Bool
+    var spinningTint: Color
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                ZStack {
+                    if spinning {
+                        ProgressView().controlSize(.small).tint(spinningTint)
+                    } else if let symbol {
+                        Image(systemName: symbol)
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                }
+                .frame(width: 12, height: 12)
+                Text(title).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
 private struct RectButtonStyle: ButtonStyle {
     enum Role {
         case launch
@@ -1506,10 +1532,10 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                    .font(.system(size: 25, weight: .semibold))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .cyan)
+                Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Claude 启动助手")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
@@ -1529,27 +1555,23 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 10) {
                     Button(action: model.runAll) {
-                        HStack(spacing: 6) {
-                            if model.isRunning && !model.isShuttingDown {
-                                ProgressView().controlSize(.small).tint(.white)
-                            }
-                            Image(systemName: model.isRunning && !model.isShuttingDown ? "hourglass" : "play.fill")
-                            Text(model.isRunning && !model.isShuttingDown ? "正在执行…" : "一键启动")
-                                .lineLimit(1)
-                        }
+                        ActionButtonLabel(
+                            title: model.isRunning && !model.isShuttingDown ? "正在执行…" : "一键启动",
+                            symbol: model.isRunning && !model.isShuttingDown ? nil : "play.fill",
+                            spinning: model.isRunning && !model.isShuttingDown,
+                            spinningTint: .white
+                        )
                     }
                     .buttonStyle(RectButtonStyle(role: .launch))
                     .disabled(model.isRunning)
 
                     Button(action: model.shutDown) {
-                        HStack(spacing: 6) {
-                            if model.isShuttingDown {
-                                ProgressView().controlSize(.small)
-                            }
-                            Image(systemName: model.isShuttingDown ? "hourglass" : "stop.fill")
-                            Text(model.isShuttingDown ? "正在关闭…" : "一键关闭")
-                                .lineLimit(1)
-                        }
+                        ActionButtonLabel(
+                            title: model.isShuttingDown ? "正在关闭…" : "一键关闭",
+                            symbol: model.isShuttingDown ? nil : "stop.fill",
+                            spinning: model.isShuttingDown,
+                            spinningTint: Color(red: 0.62, green: 0.22, blue: 0.20)
+                        )
                     }
                     .buttonStyle(RectButtonStyle(role: .shutdown))
                     .disabled(model.isRunning)
@@ -1662,8 +1684,8 @@ private final class MiniFloatRootView: NSView {
     var showsButtons = false
 
     private let icon = NSImageView()
-    private let launch = NSButton()
-    private let shutdown = NSButton()
+    private let launch = IconLabelButton()
+    private let shutdown = IconLabelButton()
     private var tracking: NSTrackingArea?
     private var downScreen: NSPoint?
     private var dragOrigin: NSPoint?
@@ -1673,17 +1695,15 @@ private final class MiniFloatRootView: NSView {
         self.model = model
         super.init(frame: NSRect(x: 0, y: 0, width: 64, height: 64))
         wantsLayer = true
-        icon.image = NSApp.applicationIconImage
+        icon.image = NSImage(named: "FloatIcon") ?? NSApp.applicationIconImage
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.toolTip = "双击回到完整窗口"
         addSubview(icon)
-        configure(launch, title: "一键启动", symbol: "play.fill", launch: true)
-        configure(shutdown, title: "一键关闭", symbol: "stop.fill", launch: false)
+        launch.apply(title: "一键启动", symbol: "play.fill", launchStyle: true)
+        shutdown.apply(title: "一键关闭", symbol: "stop.fill", launchStyle: false)
         shutdown.toolTip = "退出 Claude 和 Tailscale。如果一键启动关掉过 Clash，会在 Tailscale 确认断开后把它恢复到原来的状态"
-        launch.target = self
-        launch.action = #selector(launchClicked)
-        shutdown.target = self
-        shutdown.action = #selector(shutdownClicked)
+        launch.onClick = { [weak self] in self?.model.runAll() }
+        shutdown.onClick = { [weak self] in self?.model.shutDown() }
         addSubview(launch)
         addSubview(shutdown)
     }
@@ -1757,40 +1777,77 @@ private final class MiniFloatRootView: NSView {
         } else {
             icon.frame = NSRect(x: iconX, y: (bounds.height - iconSide) / 2, width: iconSide, height: iconSide)
         }
-        launch.isEnabled = !model.isRunning
-        shutdown.isEnabled = !model.isRunning
+        launch.isEnabledButton = !model.isRunning
+        shutdown.isEnabledButton = !model.isRunning
     }
 
-    @objc private func launchClicked() { model.runAll() }
-    @objc private func shutdownClicked() { model.shutDown() }
+}
 
-    private func configure(_ button: NSButton, title: String, symbol: String, launch: Bool) {
-        button.title = title
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.imagePosition = .imageLeading
-        button.font = .systemFont(ofSize: 12, weight: .semibold)
-        button.isBordered = false
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 7
-        if launch {
-            button.contentTintColor = .white
-            button.layer?.backgroundColor = NSColor(calibratedRed: 0.14, green: 0.46, blue: 0.49, alpha: 1).cgColor
-            button.attributedTitle = colored(title, NSColor.white)
+private final class IconLabelButton: NSView {
+    var onClick: () -> Void = {}
+    var isEnabledButton = true { didSet { needsDisplay = true } }
+    private var title = ""
+    private var symbol = "play.fill"
+    private var ink = NSColor.white
+    private var fillColor = NSColor.clear
+    private var drawsBorder = false
+    private var pressed = false
+
+    func apply(title: String, symbol: String, launchStyle: Bool) {
+        self.title = title
+        self.symbol = symbol
+        if launchStyle {
+            ink = .white
+            fillColor = NSColor(calibratedRed: 0.14, green: 0.46, blue: 0.49, alpha: 1)
+            drawsBorder = false
         } else {
-            let ink = NSColor(calibratedRed: 0.62, green: 0.22, blue: 0.20, alpha: 1)
-            button.contentTintColor = ink
-            button.layer?.backgroundColor = ink.withAlphaComponent(0.08).cgColor
-            button.layer?.borderWidth = 1
-            button.layer?.borderColor = ink.withAlphaComponent(0.38).cgColor
-            button.attributedTitle = colored(title, ink)
+            ink = NSColor(calibratedRed: 0.62, green: 0.22, blue: 0.20, alpha: 1)
+            fillColor = ink.withAlphaComponent(0.08)
+            drawsBorder = true
         }
+        needsDisplay = true
     }
 
-    private func colored(_ title: String, _ color: NSColor) -> NSAttributedString {
-        NSAttributedString(string: title, attributes: [
-            .foregroundColor: color,
-            .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
-        ])
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabledButton else { return }
+        pressed = true
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        let fire = pressed && inside && isEnabledButton
+        pressed = false
+        needsDisplay = true
+        if fire { onClick() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+        (pressed ? fillColor.blended(withFraction: 0.12, of: .black) ?? fillColor : fillColor).setFill()
+        shape.fill()
+        if drawsBorder {
+            ink.withAlphaComponent(0.38).setStroke()
+            shape.lineWidth = 1
+            shape.stroke()
+        }
+        let glyph: CGFloat = 12
+        let gap: CGFloat = 6
+        let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        let color = isEnabledButton ? ink : ink.withAlphaComponent(0.45)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        let textSize = (title as NSString).size(withAttributes: attributes)
+        let groupWidth = glyph + gap + textSize.width
+        let originX = max(8, (bounds.width - groupWidth) / 2)
+        let glyphRect = NSRect(x: originX, y: (bounds.height - glyph) / 2, width: glyph, height: glyph)
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) {
+            image.isTemplate = true
+            color.set()
+            image.draw(in: glyphRect, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver, fraction: 1)
+        }
+        let textY = (bounds.height - textSize.height) / 2
+        (title as NSString).draw(at: NSPoint(x: originX + glyph + gap, y: textY), withAttributes: attributes)
     }
 }
 

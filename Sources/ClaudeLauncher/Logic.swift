@@ -5,8 +5,8 @@ import Foundation
 // Self-tests cover the parsers so the VPN decisions can be checked without a Mac.
 
 enum LauncherVersion {
-    static let marketing = "1.2.2"
-    static let userAgent = "ClaudeLauncher/1.2.2"
+    static let marketing = "1.2.3"
+    static let userAgent = "ClaudeLauncher/1.2.3"
 }
 
 // MARK: - Trace and supported regions

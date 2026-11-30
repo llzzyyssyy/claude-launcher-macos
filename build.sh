@@ -42,6 +42,8 @@ xcrun swiftc -swift-version 5 -O \
   "$ICONSET_DIR" \
   "$APP_DIR/Contents/Resources/AppIcon.icns"
 
+cp "$SCRIPT_DIR/Resources/FloatIcon.png" "$APP_DIR/Contents/Resources/FloatIcon.png"
+
 CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
 SWIFT_MODULE_CACHE_PATH="$MODULE_CACHE" \
 xcrun swiftc \

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3 - 2026-11-30
+
+- Aligned the play and stop glyphs with the button titles, using the same box, inset, and centering on the main window and the floating icon.
+- Replaced the Dock, Finder, and window-header icon with the blue hard-hat mark, and use the transparent character only for the floating panel.
+
 ## 1.2.2 - 2026-11-30
 
 - Hover buttons stack under the floating icon and the icon stays put. A switch, 「启动成功后缩小为悬浮图标」, defaults on and can keep the full window after a successful start.
