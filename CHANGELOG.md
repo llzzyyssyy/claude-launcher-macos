@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.4 - 2026-11-30
+
+- Enlarged the window-header mark to 48 points and cropped it to the blue rounded square, so it no longer sits in an empty margin.
+- Rebuilt AppIcon.icns with the standard PNG sizes and a TOC chunk, and set CFBundleIconName alongside CFBundleIconFile, so the Dock, Finder, and app switcher can use the hard-hat icon.
+- Tinted the floating play and stop glyphs with the same white and red as the main-window buttons.
+- Made the floating character 1.5 times larger (96-point panel, 78-point icon) and cropped its transparent padding so the character fills that slot.
+
 ## 1.2.3 - 2026-11-30
 
 - Aligned the play and stop glyphs with the button titles, using the same box, inset, and centering on the main window and the floating icon.

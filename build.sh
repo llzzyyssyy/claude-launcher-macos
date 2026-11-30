@@ -8,7 +8,11 @@ APP_DIR="$OUTPUT_DIR/$APP_NAME"
 MODULE_CACHE="$SCRIPT_DIR/.module-cache"
 ICONSET_DIR="$SCRIPT_DIR/build-assets/AppIcon.iconset"
 
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$MODULE_CACHE" "$ICONSET_DIR"
+# Replace the previous bundle so an older icon cannot stay behind in Resources.
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$MODULE_CACHE"
+rm -rf "$ICONSET_DIR"
+mkdir -p "$ICONSET_DIR"
 
 # Command Line Tools do not ship the SwiftUI macro plugin. @State and
 # @Observable fail to compile there; the rest of this app does not use them.
@@ -30,19 +34,24 @@ sips -z 512 512 "$SCRIPT_DIR/Resources/AppIcon-master.png" --out "$ICONSET_DIR/i
 sips -z 512 512 "$SCRIPT_DIR/Resources/AppIcon-master.png" --out "$ICONSET_DIR/icon_512x512.png" >/dev/null
 sips -z 1024 1024 "$SCRIPT_DIR/Resources/AppIcon-master.png" --out "$ICONSET_DIR/icon_512x512@2x.png" >/dev/null
 
-# macOS 26 iconutil currently rejects otherwise valid iconsets in this
-# execution environment, so package the standard PNG representations into a
-# valid ICNS container directly.
+# Prefer iconutil. When it is missing or rejects the iconset, write an ICNS
+# with a TOC chunk and the standard PNG type codes, then refuse a file Dock
+# would not accept.
 CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
 SWIFT_MODULE_CACHE_PATH="$MODULE_CACHE" \
 xcrun swiftc -swift-version 5 -O \
   "$SCRIPT_DIR/Tools/make_icns.swift" \
   -o "$SCRIPT_DIR/build-assets/make_icns"
-"$SCRIPT_DIR/build-assets/make_icns" \
-  "$ICONSET_DIR" \
-  "$APP_DIR/Contents/Resources/AppIcon.icns"
+ICNS_OUT="$APP_DIR/Contents/Resources/AppIcon.icns"
+if ! iconutil -c icns "$ICONSET_DIR" -o "$ICNS_OUT" \
+  || ! "$SCRIPT_DIR/build-assets/make_icns" --verify "$ICNS_OUT"; then
+  echo "iconutil unavailable or its ICNS failed verification; writing one with a TOC" >&2
+  "$SCRIPT_DIR/build-assets/make_icns" "$ICONSET_DIR" "$ICNS_OUT"
+  "$SCRIPT_DIR/build-assets/make_icns" --verify "$ICNS_OUT"
+fi
 
 cp "$SCRIPT_DIR/Resources/FloatIcon.png" "$APP_DIR/Contents/Resources/FloatIcon.png"
+cp "$SCRIPT_DIR/Resources/HeaderIcon.png" "$APP_DIR/Contents/Resources/HeaderIcon.png"
 
 CLANG_MODULE_CACHE_PATH="$MODULE_CACHE" \
 SWIFT_MODULE_CACHE_PATH="$MODULE_CACHE" \

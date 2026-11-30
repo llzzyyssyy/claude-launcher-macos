@@ -5,8 +5,8 @@ import Foundation
 // Self-tests cover the parsers so the VPN decisions can be checked without a Mac.
 
 enum LauncherVersion {
-    static let marketing = "1.2.3"
-    static let userAgent = "ClaudeLauncher/1.2.3"
+    static let marketing = "1.2.4"
+    static let userAgent = "ClaudeLauncher/1.2.4"
 }
 
 // MARK: - Trace and supported regions
@@ -1292,18 +1292,18 @@ func runSelfTests() -> Int32 {
         ClashProcessSnapshot(path: webKitNet.path, bundleIdentifier: webKitNet.bundleIdentifier, name: "Clash Verge Networking")
     ], expected: [verge]), "webkit helper is not the clash app")
     let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
-    let parked = MiniFrame.clampedOrigin(x: 2000, y: -40, width: 64, height: 64, screen: screen)
-    expect(parked.x == 1440 - 64 && parked.y == 0, "mini icon stays on screen")
-    expect(MiniFrame.buttonsLead(iconX: 1400, iconWidth: 64, extraWidth: 160, screen: screen), "buttons flip left near the right edge")
-    expect(!MiniFrame.buttonsLead(iconX: 40, iconWidth: 64, extraWidth: 160, screen: screen), "buttons stay right when there is room")
-    let fresh = MiniFrame.resolvedOrigin(saved: nil, width: 64, height: 64, preferred: screen, screens: [screen])
-    expect(fresh.x == 1440 - 64 - 28 && fresh.y == (900 - 64) / 2, "first mini position is on the main screen")
-    let kept = MiniFrame.resolvedOrigin(saved: CGPoint(x: 100, y: 100), width: 64, height: 64, preferred: screen, screens: [screen])
+    let parked = MiniFrame.clampedOrigin(x: 2000, y: -40, width: 96, height: 96, screen: screen)
+    expect(parked.x == 1440 - 96 && parked.y == 0, "mini icon stays on screen")
+    expect(MiniFrame.buttonsLead(iconX: 1400, iconWidth: 96, extraWidth: 160, screen: screen), "buttons flip left near the right edge")
+    expect(!MiniFrame.buttonsLead(iconX: 40, iconWidth: 96, extraWidth: 160, screen: screen), "buttons stay right when there is room")
+    let fresh = MiniFrame.resolvedOrigin(saved: nil, width: 96, height: 96, preferred: screen, screens: [screen])
+    expect(fresh.x == 1440 - 96 - 28 && fresh.y == (900 - 96) / 2, "first mini position is on the main screen")
+    let kept = MiniFrame.resolvedOrigin(saved: CGPoint(x: 100, y: 100), width: 96, height: 96, preferred: screen, screens: [screen])
     expect(kept.x == 100 && kept.y == 100, "on-screen mini position is kept")
-    let reset = MiniFrame.resolvedOrigin(saved: CGPoint(x: -5000, y: 40), width: 64, height: 64, preferred: screen, screens: [screen])
+    let reset = MiniFrame.resolvedOrigin(saved: CGPoint(x: -5000, y: 40), width: 96, height: 96, preferred: screen, screens: [screen])
     expect(reset.x == fresh.x && reset.y == fresh.y, "off-screen mini position is reset")
-    let grown = MiniFrame.expandedOrigin(iconOrigin: CGPoint(x: 100, y: 200), collapsed: CGSize(width: 64, height: 64), expanded: CGSize(width: 148, height: 136))
-    expect(grown.x == 100 + (64 - 148) / 2 && grown.y == 200 + 64 - 136, "hover grows around the icon")
+    let grown = MiniFrame.expandedOrigin(iconOrigin: CGPoint(x: 100, y: 200), collapsed: CGSize(width: 96, height: 96), expanded: CGSize(width: 148, height: 168))
+    expect(grown.x == 100 + (96 - 148) / 2 && grown.y == 200 + 96 - 168, "hover grows around the icon")
     let encoded = String(data: (try? JSONEncoder().encode(serviceTun)) ?? Data(), encoding: .utf8) ?? ""
     let decoded = try? JSONDecoder().decode(ClashRestorePlan.self, from: Data(encoded.utf8))
     expect(decoded == serviceTun, "clash restore plan round trip")

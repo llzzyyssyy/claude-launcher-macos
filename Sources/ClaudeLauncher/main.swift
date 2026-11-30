@@ -1522,6 +1522,17 @@ private struct StepRow: View {
     }
 }
 
+private enum HeaderMark {
+    static let image: NSImage = {
+        guard let url = Bundle.main.url(forResource: "HeaderIcon", withExtension: "png"),
+              let image = NSImage(contentsOf: url) else {
+            return NSImage()
+        }
+        image.isTemplate = false
+        return image
+    }()
+}
+
 struct ContentView: View {
     @ObservedObject var model: WorkflowModel
 
@@ -1532,10 +1543,10 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(nsImage: NSImage(named: NSImage.applicationIconName) ?? NSImage())
+                Image(nsImage: HeaderMark.image)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Claude 启动助手")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
@@ -1693,9 +1704,11 @@ private final class MiniFloatRootView: NSView {
 
     init(model: WorkflowModel) {
         self.model = model
-        super.init(frame: NSRect(x: 0, y: 0, width: 64, height: 64))
+        super.init(frame: NSRect(x: 0, y: 0, width: 96, height: 96))
         wantsLayer = true
-        icon.image = NSImage(named: "FloatIcon") ?? NSApp.applicationIconImage
+        if let url = Bundle.main.url(forResource: "FloatIcon", withExtension: "png") {
+            icon.image = NSImage(contentsOf: url)
+        }
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.toolTip = "双击回到完整窗口"
         addSubview(icon)
@@ -1760,8 +1773,8 @@ private final class MiniFloatRootView: NSView {
 
     override func layout() {
         super.layout()
-        let pad: CGFloat = 6
-        let iconSide: CGFloat = 52
+        let pad: CGFloat = 9
+        let iconSide: CGFloat = 78
         let buttonHeight: CGFloat = 30
         let gap: CGFloat = 6
         launch.isHidden = !showsButtons
@@ -1840,14 +1853,32 @@ private final class IconLabelButton: NSView {
         let groupWidth = glyph + gap + textSize.width
         let originX = max(8, (bounds.width - groupWidth) / 2)
         let glyphRect = NSRect(x: originX, y: (bounds.height - glyph) / 2, width: glyph, height: glyph)
-        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) {
-            image.isTemplate = true
-            color.set()
-            image.draw(in: glyphRect, from: NSRect(origin: .zero, size: image.size), operation: .sourceOver, fraction: 1)
+        if let image = Self.tintedSymbol(symbol, tint: ink) {
+            image.draw(in: glyphRect, from: .zero, operation: .sourceOver, fraction: isEnabledButton ? 1 : 0.45)
         }
         let textY = (bounds.height - textSize.height) / 2
         (title as NSString).draw(at: NSPoint(x: originX + glyph + gap, y: textY), withAttributes: attributes)
+    }
+
+    /// Palette colors bake the ink in. sourceAtop then replaces any leftover
+    /// template black while keeping the symbol's alpha, so the glyph matches
+    /// the title instead of staying black.
+    private static func tintedSymbol(_ name: String, tint: NSColor) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration) else {
+            return nil
+        }
+        let side: CGFloat = 12
+        let canvas = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+            tint.setFill()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        canvas.isTemplate = false
+        return canvas
     }
 }
 
@@ -1855,8 +1886,8 @@ private final class MiniFloatController {
     private let model: WorkflowModel
     private var panel: NSPanel?
     private var root: MiniFloatRootView?
-    private let collapsed = NSSize(width: 64, height: 64)
-    private let expanded = NSSize(width: 148, height: 136)
+    private let collapsed = NSSize(width: 96, height: 96)
+    private let expanded = NSSize(width: 148, height: 168)
     private var dragging = false
     private var iconOrigin = NSPoint.zero
 
