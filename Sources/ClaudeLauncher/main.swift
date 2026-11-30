@@ -645,6 +645,8 @@ final class WorkflowModel: ObservableObject {
     @Published var summary = "点击上方按钮，按顺序准备并启动"
     @Published var ipDisplay = "尚未检测"
     @Published var floatAfterStart = FloatPreference.enabled
+    /// Ignore toggle callbacks while the window is being replaced by the mascot.
+    var suppressFloatToggle = false
 
     private let tailscaleName = "Tailscale"
     var requestExpand: (() -> Void)?
@@ -1598,8 +1600,15 @@ struct ContentView: View {
                 }
                 .toggleStyle(.switch)
                 .onChange(of: model.floatAfterStart) { enabled in
+                    if model.suppressFloatToggle {
+                        if enabled != FloatPreference.enabled {
+                            model.floatAfterStart = FloatPreference.enabled
+                        }
+                        return
+                    }
+                    let turnedOff = FloatPreference.enabled && !enabled
                     FloatPreference.enabled = enabled
-                    if !enabled { model.showFullWindow() }
+                    if turnedOff { model.showFullWindow() }
                 }
                 .padding(.bottom, 8)
 
@@ -1994,6 +2003,13 @@ private final class MiniFloatController {
         panel?.orderOut(nil)
     }
 
+    func mascotScreenFrame() -> NSRect {
+        if let panel {
+            return panel.frame
+        }
+        return NSRect(origin: iconOrigin, size: collapsed)
+    }
+
     private func ensurePanel() -> NSPanel {
         if let panel {
             LauncherLog.write("mini: reusing panel")
@@ -2081,19 +2097,50 @@ private final class MiniFloatController {
 
 // MARK: - App shell
 
-/// Lets the system minimize animation run, then blocks a second miniaturize
-/// while the Dock tile is removed. `blockMiniaturize` must not call super.
+/// With the float switch on, minimize never reaches AppKit, so the real window
+/// is never sent to the Dock and never deminiaturized. `holdHidden` also
+/// rejects later attempts to order that window back on screen.
 final class LauncherWindow: NSWindow {
     var blockMiniaturize = false
+    var holdHidden = false
+    var onMinimizeToMascot: (() -> Void)?
 
     override func miniaturize(_ sender: Any?) {
         if blockMiniaturize { return }
+        if FloatPreference.enabled {
+            onMinimizeToMascot?()
+            return
+        }
         super.miniaturize(sender)
     }
 
     override func performMiniaturize(_ sender: Any?) {
         if blockMiniaturize { return }
+        if FloatPreference.enabled {
+            onMinimizeToMascot?()
+            return
+        }
         super.performMiniaturize(sender)
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        if holdHidden { return }
+        super.makeKeyAndOrderFront(sender)
+    }
+
+    override func orderFront(_ sender: Any?) {
+        if holdHidden { return }
+        super.orderFront(sender)
+    }
+
+    override func orderFrontRegardless() {
+        if holdHidden { return }
+        super.orderFrontRegardless()
+    }
+
+    override func makeKey() {
+        if holdHidden { return }
+        super.makeKey()
     }
 }
 
@@ -2102,6 +2149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let model = WorkflowModel()
     private var mini: MiniFloatController?
     private var miniActive = false
+    private var shrinkWindow: NSWindow?
+    private var shrinkToken = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -2117,17 +2166,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func showFullWindow() {
+        shrinkToken += 1
+        shrinkWindow?.orderOut(nil)
+        shrinkWindow = nil
         miniActive = false
+        model.suppressFloatToggle = false
+        window.holdHidden = false
+        window.blockMiniaturize = false
         window.alphaValue = 1
         LauncherLog.write("mini: expanding to full window")
         mini?.hide()
-        if window.isMiniaturized { window.deminiaturize(nil) }
+        if window.isMiniaturized {
+            let previous = window.animationBehavior
+            window.animationBehavior = .none
+            window.deminiaturize(nil)
+            window.animationBehavior = previous
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     private func showMiniIcon() {
-        miniActive = true
+        beginMascotHold()
         LauncherLog.write("mini: hiding main window visible=\(window.isVisible)")
         window.orderOut(nil)
         LauncherLog.write("mini: main window hidden visible=\(window.isVisible)")
@@ -2135,14 +2195,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         hideMainWindowIfShownAgain()
     }
 
+    private func beginMascotHold() {
+        miniActive = true
+        model.suppressFloatToggle = true
+        window.holdHidden = true
+        window.blockMiniaturize = true
+        window.alphaValue = 0
+    }
+
     private func hideMainWindowIfShownAgain() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.miniActive else { return }
-            if self.window.isVisible {
+            if self.window.isVisible || self.window.isKeyWindow {
                 LauncherLog.write("mini: main window shown again after collapse, hiding")
+                self.window.alphaValue = 0
                 self.window.orderOut(nil)
             }
         }
+    }
+
+    private func minimizeToMascot() {
+        guard !window.blockMiniaturize else { return }
+        guard FloatPreference.enabled else {
+            window.miniaturize(nil)
+            return
+        }
+        LauncherLog.write("mini: minimize showing float")
+        let shot = contentSnapshot()
+        beginMascotHold()
+        window.orderOut(nil)
+        mini?.show()
+        hideMainWindowIfShownAgain()
+        guard let shot, let target = mini?.mascotScreenFrame() else {
+            LauncherLog.write("mini: animation finished, showing only mascot")
+            return
+        }
+        playShrink(image: shot.image, from: shot.frame, to: target)
+    }
+
+    private func contentSnapshot() -> (image: NSImage, frame: NSRect)? {
+        guard let view = window.contentView, window.isVisible else { return nil }
+        let bounds = view.bounds
+        guard bounds.width > 1, bounds.height > 1,
+              let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        view.cacheDisplay(in: bounds, to: rep)
+        let image = NSImage(size: bounds.size)
+        image.addRepresentation(rep)
+        let screen = window.convertToScreen(view.convert(bounds, to: nil))
+        return (image, screen)
+    }
+
+    private func playShrink(image: NSImage, from start: NSRect, to target: NSRect) {
+        shrinkWindow?.orderOut(nil)
+        let panel = NSPanel(
+            contentRect: start,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        let imageView = NSImageView(frame: NSRect(origin: .zero, size: start.size))
+        imageView.image = image
+        imageView.imageScaling = .scaleAxesIndependently
+        imageView.autoresizingMask = [.width, .height]
+        panel.contentView = imageView
+        panel.setFrame(start, display: true)
+        panel.orderFrontRegardless()
+        shrinkWindow = panel
+        shrinkToken += 1
+        let token = shrinkToken
+        let scale = min(target.width / max(start.width, 1), target.height / max(start.height, 1))
+        let endSize = NSSize(width: start.width * scale, height: start.height * scale)
+        let end = NSRect(
+            x: target.midX - endSize.width / 2,
+            y: target.midY - endSize.height / 2,
+            width: endSize.width,
+            height: endSize.height
+        )
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.45
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().setFrame(end, display: true)
+        }, completionHandler: { [weak self] in
+            guard let self, token == self.shrinkToken else {
+                panel.orderOut(nil)
+                return
+            }
+            panel.orderOut(nil)
+            if self.shrinkWindow === panel { self.shrinkWindow = nil }
+            LauncherLog.write("mini: animation finished, showing only mascot")
+        })
     }
 
     private func buildMenu() {
@@ -2189,6 +2338,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
+        window.onMinimizeToMascot = { [weak self] in
+            self?.minimizeToMascot()
+        }
         self.window = window
         window.contentViewController = hosting
         window.title = "Claude 启动助手"
@@ -2206,36 +2358,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowDidMiniaturize(_ notification: Notification) {
         guard (notification.object as? LauncherWindow) === window, FloatPreference.enabled else { return }
-        guard window.isMiniaturized, !window.blockMiniaturize else { return }
-        window.blockMiniaturize = true
-        LauncherLog.write("mini: minimize showing float")
-        miniActive = true
-        let previousBehavior = window.animationBehavior
-        window.animationBehavior = .none
-        window.alphaValue = 0
-        window.disableScreenUpdatesUntilFlush()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            context.allowsImplicitAnimation = false
-            self.window.deminiaturize(nil)
-        }
+        LauncherLog.write("mini: main window miniaturized while float is on, ordering out without deminiaturize")
+        beginMascotHold()
         window.orderOut(nil)
-        window.animationBehavior = previousBehavior
         mini?.show()
         hideMainWindowIfShownAgain()
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if self.miniActive, self.window.isVisible {
-                self.window.orderOut(nil)
-            }
-            self.window.alphaValue = 1
-            self.window.blockMiniaturize = false
-        }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
         guard miniActive, (notification.object as? NSWindow) === window else { return }
         LauncherLog.write("mini: main window became key, hiding")
+        window.alphaValue = 0
         window.orderOut(nil)
     }
 

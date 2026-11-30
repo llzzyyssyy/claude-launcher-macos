@@ -3,7 +3,7 @@
 ## 1.2.6 - 2026-11-30
 
 - Minimizing with the float switch on no longer bounces through the Dock. `windowShouldMiniaturize` was not a delegate method and never ran.
-- The system minimize animation plays. When it finishes, the Dock miniature is removed without the window flying back, and only the floating mascot remains.
+- Minimize with the float switch on shrinks a snapshot of the window onto the mascot. The real window is ordered out and is not deminiaturized, so it does not fly back out of the Dock.
 
 ## 1.2.5 - 2026-11-30
 
