@@ -320,6 +320,57 @@ enum ClashController {
         return NetworkAudit.hasClashCapture(in: parts.joined(separator: "\n"))
     }
 
+    /// Read-only snapshot taken before Clash is quit, so a sidecar core can still report TUN.
+    static func inspect() -> (tunEnabled: Bool, serviceMode: Bool, sawCore: Bool) {
+        let discovered = configFiles()
+        var tunOn = false
+        var serviceMode = false
+        var sawCore = false
+        for socket in candidateSockets(extra: discovered.sockets) {
+            guard let enabled = tunEnabled(on: socket, secrets: discovered.secrets) else { continue }
+            sawCore = true
+            if enabled { tunOn = true }
+            if socket.contains("clash-verge-service") { serviceMode = true }
+        }
+        LauncherLog.write("clash inspect core=\(sawCore) tun=\(tunOn) service=\(serviceMode)")
+        return (tunOn, serviceMode, sawCore)
+    }
+
+    /// Turn TUN back on through the same local controller used to turn it off. Bounded; never waits forever.
+    static func enableTun() -> Result<String, Error> {
+        let discovered = configFiles()
+        let deadline = Date().addingTimeInterval(8)
+        var sockets = candidateSockets(extra: discovered.sockets)
+        while sockets.isEmpty && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.4)
+            sockets = candidateSockets(extra: discovered.sockets)
+        }
+        guard !sockets.isEmpty else {
+            return .failure(launcherError("找不到 Clash 的控制接口，没能恢复 TUN", code: 50))
+        }
+        var patched = false
+        for socket in sockets {
+            guard let access = openController(socket: socket, secrets: discovered.secrets) else { continue }
+            let body = Data(ClashRuntimeParser.enableTunBody.utf8)
+            let response = UnixSocketHTTP.send(socketPath: socket, method: "PATCH", path: "/configs", body: body, bearer: access.bearer, timeout: 5)
+            if let response, (200..<300).contains(response.status) {
+                patched = true
+                LauncherLog.write("clash tun enable requested \(socket)")
+            } else {
+                LauncherLog.write("clash tun enable failed status=\(response?.status ?? -1) socket=\(socket)")
+            }
+        }
+        guard patched else {
+            return .failure(launcherError("请求恢复 Clash TUN 失败", code: 51))
+        }
+        let appear = Date().addingTimeInterval(8)
+        while Date() < appear {
+            if capturePresent() { return .success("已恢复 Clash TUN") }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        return .failure(launcherError("已请求打开 Clash TUN，但 198.18 网卡没有回来", code: 52))
+    }
+
     private static func silence(socket: String, secrets: [String], into result: inout SilenceResult) {
         guard var probe = UnixSocketHTTP.send(socketPath: socket, method: "GET", path: "/version", body: nil, bearer: nil, timeout: 3) else {
             LauncherLog.write("clash socket unreachable \(socket)")
@@ -368,6 +419,44 @@ enum ClashController {
         } else {
             LauncherLog.write("clash tun patch failed status=\(patched?.status ?? -1) socket=\(socket)")
         }
+    }
+
+    private static func tunEnabled(on socket: String, secrets: [String]) -> Bool? {
+        guard let access = openController(socket: socket, secrets: secrets) else { return nil }
+        guard let configs = UnixSocketHTTP.send(socketPath: socket, method: "GET", path: "/configs", body: nil, bearer: access.bearer, timeout: 3),
+              (200..<300).contains(configs.status),
+              let runtime = ClashRuntimeParser.parse(configs.body) else {
+            return false
+        }
+        return runtime.tunEnabled == true
+    }
+
+    private struct ControllerAccess {
+        var bearer: String?
+    }
+
+    private static func openController(socket: String, secrets: [String]) -> ControllerAccess? {
+        guard var probe = UnixSocketHTTP.send(socketPath: socket, method: "GET", path: "/version", body: nil, bearer: nil, timeout: 3) else {
+            return nil
+        }
+        var bearer: String?
+        if probe.status == 401 {
+            var accepted = false
+            for secret in secrets {
+                guard let authed = UnixSocketHTTP.send(socketPath: socket, method: "GET", path: "/version", body: nil, bearer: secret, timeout: 3),
+                      (200..<300).contains(authed.status) else { continue }
+                bearer = secret
+                probe = authed
+                accepted = true
+                break
+            }
+            if !accepted { return nil }
+        }
+        if !(200..<300).contains(probe.status) {
+            guard let root = UnixSocketHTTP.send(socketPath: socket, method: "GET", path: "/", body: nil, bearer: bearer, timeout: 3),
+                  (200..<300).contains(root.status) else { return nil }
+        }
+        return ControllerAccess(bearer: bearer)
     }
 
     private static func candidateSockets(extra: [String]) -> [String] {
@@ -442,6 +531,36 @@ enum SystemProxyCleaner {
         }
         if disabled.isEmpty { return .success("") }
         return .success("已关闭系统代理（\(disabled.joined(separator: "、"))）")
+    }
+}
+
+enum ClashRestoreStore {
+    static func load() -> ClashRestorePlan {
+        guard let data = try? Data(contentsOf: fileURL),
+              let plan = try? JSONDecoder().decode(ClashRestorePlan.self, from: data) else {
+            return .inactive
+        }
+        return plan
+    }
+
+    static func save(_ plan: ClashRestorePlan) {
+        do {
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(plan)
+            try data.write(to: fileURL, options: .atomic)
+            LauncherLog.write("clash restore saved should=\(plan.shouldRestore) apps=\(plan.apps.count) tun=\(plan.tunWasEnabled) service=\(plan.serviceMode)")
+        } catch {
+            LauncherLog.write("clash restore save failed")
+        }
+    }
+
+    static func clear() {
+        save(.inactive)
+    }
+
+    private static var fileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/ClaudeLauncher/clash-restore.json")
     }
 }
 
@@ -557,7 +676,8 @@ final class WorkflowModel: ObservableObject {
         [
             WorkflowStep(id: 0, title: "退出 Claude", detail: "仅退出 /Applications/Claude.app", state: .idle),
             WorkflowStep(id: 1, title: "断开 Tailscale", detail: "tailscale down，保留出口节点设置", state: .idle),
-            WorkflowStep(id: 2, title: "退出 Tailscale", detail: "后端停止后再退出 App", state: .idle)
+            WorkflowStep(id: 2, title: "退出 Tailscale", detail: "后端停止后再退出 App", state: .idle),
+            WorkflowStep(id: 3, title: "恢复 Clash", detail: "仅恢复一键启动关掉的 Clash", state: .idle)
         ]
     }
 
@@ -599,18 +719,20 @@ final class WorkflowModel: ObservableObject {
     }
 
     private func performShutdown() {
-        LauncherLog.write("shutdown leaves Clash untouched")
         var problems: [String] = []
 
         setStep(0, state: .running, detail: "正在退出 Claude…")
+        let claudeQuit: Bool
         switch quitApplication(
             at: "/Applications/Claude.app",
             bundleIDs: ["com.anthropic.claudefordesktop"],
             displayName: "Claude"
         ) {
         case .success(let detail):
+            claudeQuit = true
             setStep(0, state: .success, detail: detail)
         case .failure(let error):
+            claudeQuit = false
             setStep(0, state: .failure, detail: error.localizedDescription)
             problems.append(error.localizedDescription)
         }
@@ -626,19 +748,46 @@ final class WorkflowModel: ObservableObject {
         }
 
         setStep(2, state: .running, detail: "正在退出 Tailscale…")
+        let tailscaleDown: Bool
         switch quitTailscaleApp(backendWasDown: {
             if case .success = backend { return true }
             return false
         }()) {
         case .success(let detail):
+            tailscaleDown = true
             setStep(2, state: .success, detail: detail)
         case .failure(let error):
+            tailscaleDown = false
             setStep(2, state: .failure, detail: error.localizedDescription)
             problems.append(error.localizedDescription)
         }
 
+        let plan = ClashRestoreStore.load()
+        LauncherLog.write("clash restore loaded should=\(plan.shouldRestore) apps=\(plan.apps.count) tun=\(plan.tunWasEnabled) service=\(plan.serviceMode)")
+        switch ClashRestoreGate.outcome(claudeQuit: claudeQuit, tailscaleDown: tailscaleDown, shouldRestore: plan.shouldRestore) {
+        case .skip:
+            setStep(3, state: .success, detail: "启动时没有关掉 Clash，所以不会打开它")
+        case .blocked(let message):
+            setStep(3, state: .failure, detail: message)
+            problems.append(message)
+        case .restore:
+            setStep(3, state: .running, detail: "Tailscale 已断开，正在恢复 Clash…")
+            switch restoreClash(plan) {
+            case .success(let detail):
+                ClashRestoreStore.clear()
+                setStep(3, state: .success, detail: detail)
+            case .failure(let error):
+                setStep(3, state: .failure, detail: error.localizedDescription)
+                problems.append(error.localizedDescription)
+            }
+        }
+
         if problems.isEmpty {
-            finish("Claude 和 Tailscale 已关闭。Clash 保持原样，需要时请自行打开")
+            if plan.shouldRestore && claudeQuit && tailscaleDown {
+                finish("Claude 和 Tailscale 已关闭，Clash 已恢复")
+            } else {
+                finish("Claude 和 Tailscale 已关闭")
+            }
         } else {
             finish("关闭未完成：\(problems.joined(separator: "；"))")
         }
@@ -659,6 +808,7 @@ final class WorkflowModel: ObservableObject {
         ]
         let keywords = ["vpn", "clash", "shadowrocket", "surge", "v2ray", "sing-box", "wireguard", "outline", "flclash", "西部世界"]
         var targeted: [NSRunningApplication] = []
+        var clashRecords: [ClashAppRecord] = []
 
         DispatchQueue.main.sync {
             targeted = NSWorkspace.shared.runningApplications.filter { app in
@@ -669,6 +819,21 @@ final class WorkflowModel: ObservableObject {
                 if knownBundleIDs.contains(where: { $0.lowercased() == bundleID }) { return true }
                 return keywords.contains(where: { name.contains($0) || bundleID.contains($0) })
             }
+            clashRecords = targeted.compactMap { app in
+                guard isClashApp(app) else { return nil }
+                let path = app.bundleURL?.path ?? ""
+                guard !path.isEmpty else { return nil }
+                return ClashAppRecord(path: path, bundleIdentifier: app.bundleIdentifier ?? "")
+            }
+        }
+        let inspection = ClashController.inspect()
+        let captureAtStart = ClashController.capturePresent()
+        let restorePlan = ClashRestorePlan.decide(
+            apps: clashRecords,
+            tunWasEnabled: inspection.tunEnabled || captureAtStart,
+            serviceMode: inspection.serviceMode
+        )
+        DispatchQueue.main.sync {
             for app in targeted { _ = app.terminate() }
         }
 
@@ -680,8 +845,10 @@ final class WorkflowModel: ObservableObject {
         let stillRunning = targeted.filter { !$0.isTerminated }.compactMap(\.localizedName)
         if !stillRunning.isEmpty {
             LauncherLog.write("vpn apps still running \(stillRunning.joined(separator: ","))")
+            ClashRestoreStore.save(.inactive)
             return .failure(launcherError("未能退出：\(stillRunning.joined(separator: "、"))", code: 30))
         }
+        ClashRestoreStore.save(restorePlan)
 
         let sawClashApp = targeted.contains { app in
             let bundleID = (app.bundleIdentifier ?? "").lowercased()
@@ -701,7 +868,7 @@ final class WorkflowModel: ObservableObject {
             }
         }
 
-        let captureBefore = ClashController.capturePresent()
+        let captureBefore = captureAtStart
         LauncherLog.write("clash capture before=\(captureBefore) app=\(sawClashApp)")
         let silence = ClashController.silence()
         let involved = silence.sawClash || captureBefore || sawClashApp
@@ -959,6 +1126,77 @@ final class WorkflowModel: ObservableObject {
             self?.isRunning = false
             self?.isShuttingDown = false
         }
+    }
+
+    private func restoreClash(_ plan: ClashRestorePlan) -> Result<String, Error> {
+        var notes: [String] = []
+        var problems: [String] = []
+        if !plan.apps.isEmpty {
+            switch reopenClashApps(plan.apps) {
+            case .success(let note):
+                notes.append(note)
+            case .failure(let error):
+                problems.append(error.localizedDescription)
+            }
+        }
+        if plan.tunWasEnabled {
+            switch ClashController.enableTun() {
+            case .success(let note):
+                notes.append(note)
+            case .failure(let error):
+                problems.append(error.localizedDescription)
+            }
+        }
+        if problems.isEmpty {
+            let detail = notes.isEmpty ? "已恢复 Clash" : notes.joined(separator: "；")
+            return .success(detail)
+        }
+        return .failure(launcherError("恢复 Clash 失败：\(problems.joined(separator: "；"))", code: 53))
+    }
+
+    private func reopenClashApps(_ apps: [ClashAppRecord]) -> Result<String, Error> {
+        var opened: [String] = []
+        for app in apps {
+            guard FileManager.default.fileExists(atPath: app.path) else {
+                LauncherLog.write("clash app path missing")
+                return .failure(launcherError("没能重新打开 Clash：找不到原来的应用", code: 54))
+            }
+            let result = Shell.run("/usr/bin/open", [app.path], timeout: 8)
+            if result.status != 0 {
+                LauncherLog.write("clash open failed status=\(result.status)")
+                return .failure(launcherError("没能重新打开 Clash", code: 55))
+            }
+            opened.append(app.path)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        var running = false
+        while Date() < deadline && !running {
+            DispatchQueue.main.sync {
+                running = NSWorkspace.shared.runningApplications.contains { app in
+                    let path = app.bundleURL?.path ?? ""
+                    let identifier = app.bundleIdentifier ?? ""
+                    if opened.contains(path) { return true }
+                    return apps.contains { !$0.bundleIdentifier.isEmpty && $0.bundleIdentifier == identifier }
+                }
+            }
+            if !running { Thread.sleep(forTimeInterval: 0.3) }
+        }
+        guard running else {
+            return .failure(launcherError("已请求打开 Clash，但应用没有出现", code: 56))
+        }
+        LauncherLog.write("clash app reopened count=\(opened.count)")
+        return .success(planTunNote(apps: apps))
+    }
+
+    private func planTunNote(apps: [ClashAppRecord]) -> String {
+        let name = apps.first.flatMap { URL(fileURLWithPath: $0.path).deletingPathExtension().lastPathComponent } ?? "Clash"
+        return "已重新打开 \(name)"
+    }
+
+    private func isClashApp(_ app: NSRunningApplication) -> Bool {
+        let bundleID = (app.bundleIdentifier ?? "").lowercased()
+        let name = (app.localizedName ?? "").lowercased()
+        return bundleID.contains("clash") || bundleID.contains("verge") || name.contains("clash") || name.contains("verge")
     }
 
     private func quitApplication(at bundlePath: String, bundleIDs: Set<String>, displayName: String) -> Result<String, Error> {
@@ -1250,7 +1488,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(RectButtonStyle(role: .shutdown))
                     .disabled(model.isRunning)
-                    .help("关闭 Claude 和 Tailscale，不重新打开 Clash")
+                    .help("退出 Claude 和 Tailscale。如果一键启动关掉过 Clash，会在 Tailscale 确认断开后把它恢复到原来的状态")
                 }
                 .padding(.top, 16)
                 .padding(.bottom, 18)

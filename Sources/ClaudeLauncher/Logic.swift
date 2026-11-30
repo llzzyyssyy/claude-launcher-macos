@@ -5,8 +5,8 @@ import Foundation
 // Self-tests cover the parsers so the VPN decisions can be checked without a Mac.
 
 enum LauncherVersion {
-    static let marketing = "1.1.6"
-    static let userAgent = "ClaudeLauncher/1.1.6"
+    static let marketing = "1.1.7"
+    static let userAgent = "ClaudeLauncher/1.1.7"
 }
 
 // MARK: - Trace and supported regions
@@ -427,6 +427,7 @@ struct ClashRuntime: Equatable {
 
 enum ClashRuntimeParser {
     static let disableTunBody = #"{"tun":{"enable":false}}"#
+    static let enableTunBody = #"{"tun":{"enable":true}}"#
 
     static func parse(_ json: String) -> ClashRuntime? {
         guard let object = JSONValues.object(from: json) else { return nil }
@@ -438,6 +439,52 @@ enum ClashRuntimeParser {
             }
         }
         return ClashRuntime(tunEnabled: tun, ports: ports)
+    }
+}
+
+struct ClashAppRecord: Codable, Equatable {
+    var path: String
+    var bundleIdentifier: String
+}
+
+struct ClashRestorePlan: Codable, Equatable {
+    var shouldRestore: Bool
+    var apps: [ClashAppRecord]
+    var tunWasEnabled: Bool
+    var serviceMode: Bool
+
+    static let inactive = ClashRestorePlan(shouldRestore: false, apps: [], tunWasEnabled: false, serviceMode: false)
+
+    /// Remember a restore only when this start found Clash actually running and is shutting it down.
+    /// A live core with TUN already off, and no Clash app, is not something we turned off.
+    static func decide(apps: [ClashAppRecord], tunWasEnabled: Bool, serviceMode: Bool) -> ClashRestorePlan {
+        let rememberedApps = apps.filter { !$0.path.isEmpty }
+        let shouldRestore = !rememberedApps.isEmpty || tunWasEnabled
+        return ClashRestorePlan(
+            shouldRestore: shouldRestore,
+            apps: shouldRestore ? rememberedApps : [],
+            tunWasEnabled: tunWasEnabled,
+            serviceMode: shouldRestore && serviceMode
+        )
+    }
+}
+
+enum ClashRestoreGate {
+    enum Outcome: Equatable {
+        case skip
+        case blocked(String)
+        case restore
+    }
+
+    static func outcome(claudeQuit: Bool, tailscaleDown: Bool, shouldRestore: Bool) -> Outcome {
+        guard shouldRestore else { return .skip }
+        if !claudeQuit {
+            return .blocked("Claude 还没完全退出，没有恢复 Clash")
+        }
+        if !tailscaleDown {
+            return .blocked("Tailscale 没有在限时内断开，没有恢复 Clash，避免和 Tailscale 抢流量")
+        }
+        return .restore
     }
 }
 
@@ -1061,6 +1108,25 @@ func runSelfTests() -> Int32 {
     expect(needsLoginDown.map(TailscaleShutdown.isDown) == true, "logged-out backend is not running")
     expect(TailscaleShutdown.downArguments == ["down"], "down keeps saved exit node")
     expect(!TailscaleShutdown.downArguments.contains("--reset"), "down does not reset prefs")
+
+    let noClash = ClashRestorePlan.decide(apps: [], tunWasEnabled: false, serviceMode: false)
+    expect(noClash.shouldRestore == false, "do not restore clash that was not running")
+    let appOnly = ClashRestorePlan.decide(
+        apps: [ClashAppRecord(path: "/Applications/Clash Verge.app", bundleIdentifier: "io.github.clash-verge-rev.clash-verge-rev")],
+        tunWasEnabled: false,
+        serviceMode: false
+    )
+    expect(appOnly.shouldRestore && appOnly.apps.count == 1 && appOnly.tunWasEnabled == false, "restore a clash app that was quit")
+    let serviceTun = ClashRestorePlan.decide(apps: [], tunWasEnabled: true, serviceMode: true)
+    expect(serviceTun.shouldRestore && serviceTun.tunWasEnabled && serviceTun.serviceMode, "restore service-mode tun")
+    expect(ClashRestoreGate.outcome(claudeQuit: true, tailscaleDown: true, shouldRestore: false) == .skip, "skip restore when clash was not shut down")
+    expect(ClashRestoreGate.outcome(claudeQuit: false, tailscaleDown: true, shouldRestore: true) == .blocked("Claude 还没完全退出，没有恢复 Clash"), "do not restore clash while claude is up")
+    expect(ClashRestoreGate.outcome(claudeQuit: true, tailscaleDown: false, shouldRestore: true) == .blocked("Tailscale 没有在限时内断开，没有恢复 Clash，避免和 Tailscale 抢流量"), "do not restore clash while tailscale is up")
+    expect(ClashRestoreGate.outcome(claudeQuit: true, tailscaleDown: true, shouldRestore: true) == .restore, "restore clash only after both are down")
+    let encoded = String(data: (try? JSONEncoder().encode(serviceTun)) ?? Data(), encoding: .utf8) ?? ""
+    let decoded = try? JSONDecoder().decode(ClashRestorePlan.self, from: Data(encoded.utf8))
+    expect(decoded == serviceTun, "clash restore plan round trip")
+    expect(!encoded.contains("secret") && !encoded.contains("privkey") && !encoded.contains("Bearer"), "restore plan has no secrets")
 
     if failures.isEmpty {
         print("SELF-TEST PASS: trace, regions, VPN list, tailscale status, clash audit, DNS, timezone, redaction")

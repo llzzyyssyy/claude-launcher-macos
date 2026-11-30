@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.7 - 2026-11-30
+
+- One-click shutdown restores Clash after Claude has quit and Tailscale’s own status is down, only when that Clash was running and was closed by one-click start. The remembered state is `~/Library/Application Support/ClaudeLauncher/clash-restore.json`. Service-mode TUN is turned back on through the local controller, and the same Clash app is reopened. If Tailscale does not go down in time, Clash stays off.
+
 ## 1.1.6 - 2026-11-26
 
 - Restyled 「一键启动」 and 「一键关闭」 as short rectangles with a 7pt corner radius. Launch is a quiet accent fill; shutdown is a tinted outline instead of a solid red pill. Removed the caption under the buttons; that note is now the shutdown button’s help text. Shutdown behavior is unchanged.
